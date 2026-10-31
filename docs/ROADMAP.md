@@ -39,8 +39,6 @@ LW3 covers deferred aircraft; vessels and transit remain separate undecided prop
 | R3 | Wall/building aerodynamics | Deferred | Requires 3D proximity geometry. Ground effect is implemented under R3-GROUND |
 | R4 | Controller profiles per device | Proposed | Current mapping uses one shared storage key; validate device identity, persistence and reconnect behavior |
 | R5 | Graphics quality and memory presets | Proposed | Measured budgets across hardware; intentional 6 GiB cache remains the baseline |
-| R6 | Stick endpoint and travel range calibration for controllers | Proposed; implementation not authorized | Record physical min/max travel per axis alongside center offset; scale sub-ranges (e.g. 1000–2000µs / non-unitary USB throws) so full physical stick deflection reaches 100% (-1.0 to +1.0) on all channels |
-| R7 | Guided stick calibration with animated circles showing where to move each stick; circles turn green when the required position is reached, then advance automatically through every step to completion | Proposed; implementation not authorized | Reuse the existing controller-calibration flow; define position tolerance and completion detection. Coordinate with R6 endpoint/travel calibration |
 | F3 | Make crash grace/confirmation independent of render FPS | Proposed; reproduced, fix not approved | Elapsed simulation time independent of HUD publication; retain terrain-sample protection and god-mode separation |
 
 Evidence and detailed limits: [simulator improvement proposals](experiments/simulator-improvements.md).
@@ -190,6 +188,7 @@ Further validation remains above; future extensions remain in their outcome sect
 | Q4 | Corner minimap with heading, home guidance and trail | [Rendering assessment](audits/quick-wins-2026-10.md) |
 | REC-VIDEO | Local flight video recording with provider credits | [Design](superpowers/specs/2026-10-04-flight-recording-design.md), [verification](superpowers/plans/2026-10-04-flight-recording.md). Provider-use permission remains a release caveat |
 | F4 | Documentation of intentional 6 GiB cache plus view overflow | [README](../README.md) |
+| R6 / R7 | Guided stick calibration with animated target rings and travel range / endpoint scaling | Implemented and verified locally. Multi-step guided calibration with position tolerance, hold detection and animated target rings; records physical center offsets and min/max throws, scaling sub-ranges to full deflection (-1.0 to +1.0) on all axes. AxisMapper, StickDisplay, ControllerSetup and 726 tests pass |
 
 ## Maintaining this roadmap
 

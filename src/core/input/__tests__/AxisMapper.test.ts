@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AxisMapper, DEFAULT_DEADZONE } from "../AxisMapper";
+import { AxisMapper, DEFAULT_DEADZONE, normalizeAxisValue } from "../AxisMapper";
 import type { AxisMapping } from "../AxisMapper";
 
 /** Standard Mode 2 AETR mapping for tests */
@@ -107,6 +107,64 @@ describe("AxisMapper", () => {
       // Raw = 0.1, offset = 0.1 → effective = 0 → throttle = 0.5
       const result = mapper.map(makeAxes(0, 0.1, 0, 0));
       expect(result.throttle).toBeCloseTo(0.5, 1);
+    });
+  });
+
+  describe("endpoints and range scaling (R6)", () => {
+    it("scales non-unitary throw to full range (-1 to 1)", () => {
+      const mapping: AxisMapping = {
+        throttle: { axis: 1, inverted: false, centerOffset: 0, min: -0.8, max: 0.8 },
+        roll: { axis: 2, inverted: false, centerOffset: 0, min: -0.75, max: 0.75 },
+        pitch: { axis: 3, inverted: false, centerOffset: 0, min: -0.8, max: 0.8 },
+        yaw: { axis: 0, inverted: false, centerOffset: 0, min: -0.6, max: 0.6 },
+      };
+      const mapper = new AxisMapper(mapping);
+      // Yaw at its physical limit +0.6 should yield 1.0
+      expect(mapper.map(makeAxes(0.6, 0, 0, 0)).yaw).toBeCloseTo(1.0, 2);
+      // Yaw at its physical limit -0.6 should yield -1.0
+      expect(mapper.map(makeAxes(-0.6, 0, 0, 0)).yaw).toBeCloseTo(-1.0, 2);
+      // Roll at physical limit +0.75 should yield 1.0
+      expect(mapper.map(makeAxes(0, 0, 0.75, 0)).roll).toBeCloseTo(1.0, 2);
+      // Roll at physical limit -0.75 should yield -1.0
+      expect(mapper.map(makeAxes(0, 0, -0.75, 0)).roll).toBeCloseTo(-1.0, 2);
+    });
+
+    it("handles asymmetric endpoints with center offset", () => {
+      const mapping: AxisMapping = {
+        throttle: { axis: 1, inverted: false, centerOffset: 0.2, min: -0.6, max: 0.8 },
+        roll: { axis: 2, inverted: false },
+        pitch: { axis: 3, inverted: false },
+        yaw: { axis: 0, inverted: false },
+      };
+      const mapper = new AxisMapper(mapping);
+      // At center (0.2), throttle is centered (0.5)
+      expect(mapper.map(makeAxes(0, 0.2, 0, 0)).throttle).toBeCloseTo(0.5, 2);
+      // At max (+0.8), throttle is 1.0
+      expect(mapper.map(makeAxes(0, 0.8, 0, 0)).throttle).toBeCloseTo(1.0, 2);
+      // At min (-0.6), throttle is 0.0
+      expect(mapper.map(makeAxes(0, -0.6, 0, 0)).throttle).toBeCloseTo(0.0, 2);
+    });
+
+    it("clamps values outside calibrated min/max to [-1, 1]", () => {
+      const mapping: AxisMapping = {
+        throttle: { axis: 1, inverted: false },
+        roll: { axis: 2, inverted: false, centerOffset: 0, min: -0.5, max: 0.5 },
+        pitch: { axis: 3, inverted: false },
+        yaw: { axis: 0, inverted: false },
+      };
+      const mapper = new AxisMapper(mapping);
+      // Raw 0.8 is beyond calibrated max of 0.5; clamped to 1.0
+      expect(mapper.map(makeAxes(0, 0, 0.8, 0)).roll).toBeCloseTo(1.0, 2);
+      // Raw -0.9 is beyond calibrated min of -0.5; clamped to -1.0
+      expect(mapper.map(makeAxes(0, 0, -0.9, 0)).roll).toBeCloseTo(-1.0, 2);
+    });
+
+    it("normalizes standalone axis value correctly via normalizeAxisValue", () => {
+      expect(normalizeAxisValue(0, 0, -1, 1)).toBe(0);
+      expect(normalizeAxisValue(0.5, 0, -1, 1)).toBe(0.5);
+      expect(normalizeAxisValue(0.4, 0, -0.8, 0.8)).toBeCloseTo(0.5, 2);
+      expect(normalizeAxisValue(-0.4, 0, -0.8, 0.8)).toBeCloseTo(-0.5, 2);
+      expect(normalizeAxisValue(0.3, 0.1, -0.5, 0.5)).toBeCloseTo(0.5, 2);
     });
   });
 
