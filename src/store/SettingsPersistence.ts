@@ -1,8 +1,10 @@
 import type { PhysicsConfig, RatesConfig } from "../core/physics/types";
-import { DEFAULT_DRONE_CONFIG, DEFAULT_RATES } from "../core/physics/droneConfig";
+import { DEFAULT_RATES } from "../core/physics/droneConfig";
 import type { SavedLocation } from "./settingsSlice";
-import { resolveWindConfig } from "../core/physics/WindConfig";
 import { readActualRates } from '../core/flight-controller/RatesConfig';
+import { mergeNumericPartial } from './SettingsValues';
+import { currentAircraft, environmentPreferences } from './EnvironmentPreferences';
+export { mergeNumericPartial } from './SettingsValues';
 
 const DEFAULT_LOCATION_STORAGE_KEY = "fpvsim_default_location";
 const PHYSICS_CONFIG_STORAGE_KEY = "fpvsim_physics_config";
@@ -38,24 +40,6 @@ function parseSavedLocation(value: unknown): SavedLocation | null {
     lng: candidate.lng,
     name: candidate.name,
   };
-}
-
-/** Merge a persisted partial object into typed defaults, keeping only valid fields. */
-export function mergeNumericPartial<T>(persisted: unknown, defaults: T): T {
-  if (!persisted || typeof persisted !== "object") return defaults;
-  const src = persisted as Record<string, unknown>;
-  const result = { ...(defaults as Record<string, unknown>) };
-  for (const key of Object.keys(result)) {
-    const stored = src[key];
-    if (typeof stored === "number" && Number.isFinite(stored)) {
-      result[key] = stored;
-    } else if (typeof stored === "boolean") {
-      result[key] = stored;
-    } else if (stored !== null && typeof stored === "object" && typeof result[key] === "object" && result[key] !== null) {
-      result[key] = mergeNumericPartial(stored, result[key]);
-    }
-  }
-  return result as T;
 }
 
 /** Storage adapter for settings persistence. Extracted for testability. */
@@ -160,24 +144,26 @@ export const SettingsPersistence = {
 
   readPhysicsConfig(): PhysicsConfig {
     try {
-      if (typeof localStorage === "undefined") return DEFAULT_DRONE_CONFIG;
+      if (typeof localStorage === "undefined") return currentAircraft();
       const raw = localStorage.getItem(PHYSICS_CONFIG_STORAGE_KEY);
-      if (!raw) return DEFAULT_DRONE_CONFIG;
+      if (!raw) return currentAircraft();
       const saved: unknown = JSON.parse(raw);
-      const wind = resolveWindConfig(saved && typeof saved === "object" ? saved as Partial<PhysicsConfig> : {});
-      const merged = { ...mergeNumericPartial(saved, DEFAULT_DRONE_CONFIG), ...wind };
-      if (merged.rotorInertia === 2.2e-5) {
-        merged.rotorInertia = DEFAULT_DRONE_CONFIG.rotorInertia;
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return currentAircraft();
+      if ('schemaVersion' in saved) {
+        return saved.schemaVersion === 1 && 'overrides' in saved
+          ? currentAircraft(saved.overrides) : currentAircraft();
       }
-      return merged;
+      return currentAircraft(saved);
     } catch {
-      return DEFAULT_DRONE_CONFIG;
+      return currentAircraft();
     }
   },
 
   writePhysicsConfig(config: PhysicsConfig): void {
-    try { if (typeof localStorage !== "undefined") localStorage.setItem(PHYSICS_CONFIG_STORAGE_KEY, JSON.stringify(config)); }
-    catch { console.warn("Physics preferences could not be saved; using this session's settings."); }
+    try {
+      if (typeof localStorage === "undefined") return;
+      localStorage.setItem(PHYSICS_CONFIG_STORAGE_KEY, JSON.stringify(environmentPreferences(config)));
+    } catch { console.warn("Environment preferences could not be saved; using this session's settings."); }
   },
 
   readRates(): RatesConfig {

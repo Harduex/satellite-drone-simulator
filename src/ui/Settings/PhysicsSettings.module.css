@@ -80,4 +80,5 @@
 .windPresets button:hover { border-color: var(--color-primary); }
 
 .resetHint { color:var(--color-on-surface-muted); font-size:11px; line-height:1.6; }
+.resetButton:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 .windPresets button { border-radius:2px; }

@@ -1,3 +1,4 @@
+import { rpmForThrust } from '../ThrustModel';
 import { describe, expect, it } from "vitest";
 import { DronePhysics } from "../DronePhysics";
 import { createDefaultDroneState, DEFAULT_DRONE_CONFIG } from "../types";
@@ -96,16 +97,11 @@ describe("DronePhysics", () => {
       // Calculate hover throttle:
       // At hover, total thrust = m * g
       // T_per_motor = m * g / 4
-      // T = kT * rpm²  →  rpm = sqrt(T / kT)
-      // With thrust linearization (sqrt applied to cmd before computing RPM):
-      //   targetRpm = sqrt(cmd) * maxRpm → cmd = (rpm / maxRpm)²
       const hoverThrustPerMotor = (config.mass * 9.81) / 4;
-      const hoverRpm = Math.sqrt(hoverThrustPerMotor / config.kT);
+      const hoverRpm = rpmForThrust(hoverThrustPerMotor, config);
       const rawThrottle = hoverRpm / config.maxThrottleRpm;
-      // Invert sqrt linearization: if MotorModel does sqrt(cmd)*maxRpm,
-      // we need cmd such that sqrt(cmd)*maxRpm = hoverRpm → cmd = rawThrottle²
       const hoverThrottle = config.thrustLinearization !== false
-        ? rawThrottle * rawThrottle
+        ? Math.pow(rawThrottle, config.thrustRpmExponent ?? 2)
         : Math.pow(rawThrottle, 1 / (config.motorResponseExponent ?? 1));
 
       let state = createDefaultDroneState(10);

@@ -1,3 +1,4 @@
+import { rpmForThrust } from '../ThrustModel';
 import { describe, expect, it } from "vitest";
 import { DronePhysics } from "../DronePhysics";
 import { DEFAULT_DRONE_CONFIG } from "../droneConfig";
@@ -13,7 +14,7 @@ describe("air-relative physics", () => {
     const physics = new DronePhysics(config);
     const wind = new WindModel();
     const air = { x: 0, y: 0, z: 0 };
-    const rpm = Math.sqrt(config.mass * 9.81 / (4 * config.kT));
+    const rpm = rpmForThrust(config.mass * 9.81 / 4, config);
     const throttle = Math.pow(rpm / config.maxThrottleRpm, 1 / config.motorResponseExponent!);
     const motors = { m1: throttle, m2: throttle, m3: throttle, m4: throttle };
     for (let i = 0; i < 500; i++) physics.getMotorModel().update([throttle, throttle, throttle, throttle], DT);

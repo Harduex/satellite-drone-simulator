@@ -1,15 +1,15 @@
 import { DronePhysics } from '../physics/DronePhysics';
 import { FlightController } from '../flight-controller/FlightController';
 import { DEFAULT_DRONE_CONFIG, DEFAULT_RATES } from '../physics/droneConfig';
-import { createDefaultDroneState, type RatesConfig } from '../physics/types';
+import { createDefaultDroneState, type RatesConfig, type PhysicsConfig } from '../physics/types';
 
 /** Measures core update work only; excludes replay capture, scene queries and rendering. */
-export function benchmarkCore(rates: RatesConfig = DEFAULT_RATES) {
+export function benchmarkCore(rates: RatesConfig = DEFAULT_RATES, config: PhysicsConfig = DEFAULT_DRONE_CONFIG) {
   const timings = new Float64Array(100000);
   const sticks = { throttle: 0.21, roll: 0, pitch: 0, yaw: 0 };
   let totalMs = 0;
   for (let batch = 0; batch < 240; batch++) {
-    const physics = new DronePhysics({ ...DEFAULT_DRONE_CONFIG });
+    const physics = new DronePhysics({ ...config });
     const controller = new FlightController(rates);
     let state = createDefaultDroneState(1000), next = createDefaultDroneState(1000);
     const motors = { m1: 0, m2: 0, m3: 0, m4: 0 };

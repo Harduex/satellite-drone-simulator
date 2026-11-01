@@ -1,4 +1,5 @@
 import type { PhysicsConfig } from "./types";
+import { thrustFromRpm, validateThrustModel } from './ThrustModel';
 
 export interface MotorState {
   rpm: number[]; // 4 motors current RPM
@@ -20,9 +21,13 @@ export class MotorModel {
   private cachedSpinDownFactor = 0;
   private cachedSagTimeConstant = 0;
   private filteredLoad = 0;
+  private cachedThrustExponent: number | undefined;
+  private cachedThrustReference: number | undefined;
+  private inverseThrustExponent = 0.5;
 
   constructor(config: PhysicsConfig) {
     this.config = config;
+    this.refreshThrustModel();
     this.state = { rpm: [0, 0, 0, 0] };
   }
 
@@ -33,7 +38,10 @@ export class MotorModel {
    * Returns thrust (N) for each of the 4 motors (reused buffer).
    */
   update(throttleCommands: number[], dt: number): number[] {
-    const { kT, maxThrottleRpm, motorTimeConstant, motorSpinDownFactor } = this.config;
+    const { maxThrottleRpm, motorTimeConstant, motorSpinDownFactor } = this.config;
+    if (this.config.thrustRpmExponent !== this.cachedThrustExponent || this.config.thrustReferenceRpm !== this.cachedThrustReference) {
+      this.refreshThrustModel();
+    }
     const responseExponent = Number.isFinite(this.config.motorResponseExponent) && this.config.motorResponseExponent! > 0
       ? this.config.motorResponseExponent! : 1;
     const sagAmount = Number.isFinite(this.config.loadVoltageSag) && this.config.loadVoltageSag! > 0
@@ -59,10 +67,10 @@ export class MotorModel {
     for (let i = 0; i < 4; i++) {
       const cmd = Math.max(0, Math.min(1, throttleCommands[i] ?? 0));
 
-      // Linear thrust uses sqrt(command) directly; the loaded RPM curve applies
-      // only to raw ESC commands so it does not undo thrust linearization.
+      // Invert the active force law so linearized command requests linear thrust.
       const linearizedCmd = this.config.thrustLinearization !== false
-        ? Math.sqrt(cmd) : Math.pow(cmd, responseExponent);
+        ? this.inverseThrustExponent === 0.5 ? Math.sqrt(cmd) : Math.pow(cmd, this.inverseThrustExponent)
+        : Math.pow(cmd, responseExponent);
       const targetRpm = linearizedCmd * effectiveMaxRpm;
       const currentRpm = this.state.rpm[i] ?? 0;
 
@@ -77,8 +85,7 @@ export class MotorModel {
         powerLoadSum += normRpm * normRpm * normRpm;
       }
 
-      // Thrust: T = kT * rpm²
-      this.thrustBuffer[i] = kT * newRpm * newRpm;
+      this.thrustBuffer[i] = thrustFromRpm(newRpm, this.config);
     }
 
     this.filteredLoad += this.cachedAlphaSag * (Math.min(1, powerLoadSum / 4) - this.filteredLoad);
@@ -94,6 +101,13 @@ export class MotorModel {
       this.reactionTorqueBuffer[i] = kQ * rpm * rpm;
     }
     return this.reactionTorqueBuffer;
+  }
+
+  private refreshThrustModel(): void {
+    validateThrustModel(this.config);
+    this.cachedThrustExponent = this.config.thrustRpmExponent;
+    this.cachedThrustReference = this.config.thrustReferenceRpm;
+    this.inverseThrustExponent = 1 / (this.config.thrustRpmExponent ?? 2);
   }
 
   reset(): void {

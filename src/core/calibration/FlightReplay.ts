@@ -1,6 +1,7 @@
 import { FlightController } from '../flight-controller/FlightController';
 import { validateRates } from '../flight-controller/RatesConfig';
 import { DronePhysics } from '../physics/DronePhysics';
+import { validateThrustModel } from '../physics/ThrustModel';
 import { WindModel } from '../physics/WindModel';
 import { resolveWindConfig } from '../physics/WindConfig';
 import type { DroneState, MotorCommands, PhysicsConfig, RatesConfig, StickInputs, Vector3 } from '../physics/types';
@@ -104,6 +105,7 @@ export function validateReplay(report: FlightReplay): void {
 }
 
 function validateConfig(config: PhysicsConfig): void {
+  validateThrustModel(config);
   const positive = ['mass', 'armLength', 'kT', 'motorTimeConstant', 'motorSpinDownFactor', 'maxThrottleRpm'] as const;
   for (const key of positive) requireNumber(config[key], key, Number.MIN_VALUE);
   for (const key of ['kQ', 'dragCoefficient', 'referenceArea', 'verticalDragMultiplier', 'spawnAltitude'] as const) {
@@ -195,4 +197,19 @@ export function replayToCsv(report: FlightReplay): string {
       p.x, p.y, p.z, v.x, v.y, v.z, w.x, w.y, w.z, q.w, q.x, q.y, q.z].join(',');
   });
   return [header, ...rows, ''].join('\n');
+}
+
+/** Reuse recorded conditions so a changed model cannot silently change the experiment. */
+export function replayOptionsFromBaseline(baseline: FlightReplay, physicsConfig: PhysicsConfig): ReplayOptions {
+  validateReplay(baseline);
+  return {
+    physicsConfig: { ...physicsConfig, inertia: { ...physicsConfig.inertia } },
+    ratesConfig: structuredClone(baseline.ratesConfig),
+    initialState: cloneState(baseline.initialState),
+    seed: baseline.seed, dt: baseline.dt, groundHeight: baseline.groundHeight,
+    effects: { ...baseline.effects },
+    inputs: baseline.inputKind === 'sticks'
+      ? { kind: 'sticks', samples: baseline.samples.map(sample => ({ ...sample.sticks! })) }
+      : { kind: 'motors', samples: baseline.samples.map(sample => ({ ...sample.motors })) },
+  };
 }

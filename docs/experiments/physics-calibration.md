@@ -1,6 +1,16 @@
 # Physics calibration
 
-P1 provides development measurements and optional Actual rates. It changes no default physical coefficient. Real-flight identification remains [R1](../ROADMAP.md).
+P1 provides offline deterministic replay, full-rate export and optional Actual rates. The [automatic-default design](../superpowers/specs/2026-11-01-default-physics-calibration-design.md) integrates the supported measured static fit into ordinary flight. The [real-flight identification study](real-flight-identification.md) records actual acquired data, errors and the remaining dynamic limitations.
+
+## Automatic measured static propulsion
+
+Every flight uses one canonical calibrated aircraft. Saved physical coefficients, including custom values, cannot override current defaults. There are no calibration activation controls, aircraft coefficient sliders, historical runtime profiles or physical backup/migration registry. Only wind and spawn preferences are recovered from old plain objects or schema-1 envelopes; writes contain those five fields only. Rates, controller mappings, camera and other nonphysical preferences retain their storage. No reset is needed to activate physics. See the [canonical-aircraft design](../superpowers/specs/2026-11-01-physics-research-cleanup-design.md).
+
+The force law is `T = kT * referenceRpm² * (rpm / referenceRpm)^exponent`, with its inverse used for linearized thrust and hover normalization. The default exponent is 2.1003802590168905 and reference is 30527 RPM. Direct custom configurations with an omitted exponent retain quadratic semantics. Fitted RPM changes influence yaw reaction, inflow, drag normalization, sag response and rotor gyroscopic effects; those responses remain unvalidated against matched target flights.
+
+Compare current physics against an externally preserved baseline using the commands below. Historical coefficients are available through Git, not a runtime profile flag. When `--baseline` is supplied, recorded inputs, rates, seed, timestep, initial state, effects and ground height are reused exactly. Main physics comparisons reject changed rates or ground height. Actual Rates scenarios are reported separately. Validation-bench before metrics are null when no external baseline is supplied.
+
+Optional repeatable `--validation-bench=<ignored-file.json>` arguments add separate measured-RPM-to-thrust checks. Input shape: `{ "source": "https://manufacturer.example/test", "rights": "source rights note", "points": [{ "rpm": 16928, "thrustG": 558.6 }] }`. Points must be finite/positive and nonempty. These checks are not command, transient or flight validation. The report records actual selected parameters/provenance and the source/rights note, while raw source copies remain local. Numeric changes unsupported by the fitted tuple are labeled supplied configuration values, not factory measurements.
 
 ## Run and compare
 
@@ -28,7 +38,7 @@ The command returns failure for failed verification, nondeterministic runs, inco
 
 `src/core/calibration/FlightReplay.ts` exposes `replayFlight(ReplayOptions)` and `replayToCsv(report)`. Provide a complete `PhysicsConfig`, `RatesConfig`, `DroneState` and one input sample for each timestep. Input kind is explicitly `sticks` or `motors`. The default dt is 0.002s; alternative dt is for convergence experiments.
 
-Use `--input=<scenario.json>` to append a custom `ReplayOptions` JSON scenario. For example, create it from the existing typed scenario definitions in `src/core/calibration/Scenarios.ts`; the generated `replays.json` contains complete effective settings and per-step input values. Custom-baseline comparisons require the same scenario set and identical inputs/initial conditions.
+Without `--baseline`, use `--input=<scenario.json>` to append a custom `ReplayOptions` JSON scenario. For example, create it from the existing typed scenario definitions in `src/core/calibration/Scenarios.ts`; the generated `replays.json` contains complete effective settings and per-step input values. Custom-baseline comparisons require the same scenario set and identical inputs/initial conditions.
 
 Each invocation constructs fresh motors at zero RPM, empty controller filters/integrators, reset propwash phase and seeded wind. Initial state means rigid-body position/velocity/orientation/rates, **not** a snapshot of warmed motor or filter state. To reproduce warmed operation, include its input history. This is a standalone numerical replay, not replay of Cesium collision geometry, browser USB delivery or the rounded browser blackbox.
 
@@ -63,6 +73,29 @@ Core p50/p95/p99 measure individual controller+physics steps after warmup. Timer
 Settings → Controller → Flight rates is available without a connected radio. Original polynomial rates and saved `rollRate`/`pitchRate`/`yawRate`/`expo` keep their semantics. Actual settings live separately per axis; model switching retains both sets. The opt-in starting values are preferences, not identified hardware parameters.
 
 For normalized stick x, center sensitivity c, maximum m and expo e, the curve is `c*x + max(0,m-c)*abs(x)*x*((1-e)+e*x^4)`, in deg/s. This independently expresses the [documented Actual rate model](https://betaflight.com/docs/wiki/guides/current/Rate-Calculator), cross-checked against [Betaflight's reference calculation](https://github.com/betaflight/betaflight/blob/master/src/main/fc/rc.c). Tests pin center slope, endpoints, symmetry, monotonicity and per-axis control signs. Existing RC smoothing, PID gains and output limits remain in effect; this does not claim Betaflight firmware/filter parity.
+
+## Recording overhead experiment — 2026-10-31
+
+P1: At revision `46dac6c`, a production Vite build included 1,336 modules and **no modules from `core/calibration`**. Deterministic replay and full 500Hz snapshots run only through explicit development calls, not during gameplay. `GameLoop` retains the existing 100Hz `BlackboxLogger`: every fifth physics step writes into a fixed 6,000 × 27 × 4-byte Float32 ring (648,000 bytes). Export formatting and object creation happen on demand.
+
+P2: Eight foreground browser trials compared that existing logger enabled/disabled, in OFF/ON/ON/OFF/ON/OFF/OFF/ON order. Each ran the same 10,000 physics steps (20 simulated seconds), default drone/rates, seed 1729 and repeated four-second stick sequence. The fixture used the actual controller, physics, wind, Cesium manager, tile loader and FPV camera at 1280 × 720, DPR 1. A route warmup preceded cache-only rendering. All final states matched exactly; no trial was hidden or dropped simulation time. Loaded tiles remained 477, with zero pending/processing requests and constant 271,852,191-byte tile memory. No error-level console messages were captured.
+
+| Measurement, mean across trials | Recording OFF | Existing 100Hz recording ON |
+| --- | ---: | ---: |
+| Average FPS | 56.813 | 56.804 |
+| 1% low FPS | 54.053 | 54.467 |
+| Browser controller/physics/wind batch time, ms per simulated second | 1.079 | 1.125 |
+| Node core wall time, µs per physics step | 0.388 | 0.402 |
+| V8 sampled allocated bytes per 500,000 steps | 129,100,112 | 129,371,844 |
+| Sampled bytes attributed to logger call stacks | 0 | 0 |
+| Unprofiled Node GC events per 1,000,000 steps | 73 | 73 |
+| Unprofiled Node GC time, ms per 1,000,000 steps | 5.309 | 5.321 |
+
+FPS is frame count divided by elapsed frame time. Each trial's 1% low is the reciprocal of the mean slowest ceil(1%) frame intervals; table values average trial metrics. Average FPS ranges overlapped: OFF 56.723–56.880, ON 56.729–56.842. The 0.017% average difference provides no evidence of noticeable FPS loss in this fixture. Browser batch timing includes timer/JIT/GC effects; its difference is 0.046ms per simulated second. Separate Node timing resolves approximately 0.007ms per simulated second of logger overhead. These are observations, not device-independent guarantees.
+
+P3: Core profiling used production-style Vite-bundled modules on an i5-13600KF, Node 22.13.1 / V8 12.4.254.21. Twelve alternating CPU trials ran one million steps each after warmup, without allocation sampling. Four separate allocation trials used V8's 512-byte sampling interval, including subsequently collected objects; an allocating positive control verified detection. Eight further GC trials used `PerformanceObserver`, without heap sampling, with forced pre-trial GC excluded and `--min-semi-space-size=4 --max-semi-space-size=4` to control young-heap sizing. Sampling estimates are not exact allocation counts; the 0.21% difference does not establish logger allocation. Explicit offline capture of 30,000 full samples took 58.2ms and observed a 31.9MB heap increase; that heap delta is not an allocation total or a gameplay cost.
+
+P4: This controlled core-plus-render fixture omits React, hardware input, world contacts and population equally in both cases. Whole-browser allocations and GC could not be profiled with the available browser API; Node results must not be represented as those measurements. No gameplay optimization or recording switch was justified by the observed cost. Existing blackbox exports remain available, full 500Hz replay stays offline, and physical parameters are unchanged. Raw results, diagnostic fixture and screenshots remain ignored local artifacts.
 
 ## Remaining validation
 

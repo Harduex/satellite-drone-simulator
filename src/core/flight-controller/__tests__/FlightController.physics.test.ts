@@ -1,3 +1,4 @@
+import { rpmForThrust } from '../../physics/ThrustModel';
 import { describe, expect, it } from "vitest";
 import { FlightController } from "../FlightController";
 import { applyExpo } from "../FlightModes";
@@ -156,7 +157,7 @@ describe.each([false, true])("controller with the reference quad physics (wind=%
       const controller = new FlightController(DEFAULT_RATES);
       const wind = new WindModel();
       const air = { x: 0, y: 0, z: 0 };
-      const hoverRpmFraction = Math.sqrt(config.mass * 9.81 / (4 * config.kT)) / config.maxThrottleRpm;
+      const hoverRpmFraction = rpmForThrust(config.mass * 9.81 / 4, config) / config.maxThrottleRpm;
       const inputs: StickInputs = {
         throttle: Math.pow(hoverRpmFraction, 1 / config.motorResponseExponent!),
         roll: 0, pitch: 0, yaw: 0,

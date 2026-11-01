@@ -5,6 +5,13 @@ import { createSettingsSlice, type SettingsSlice } from "../settingsSlice";
 import { SettingsPersistence } from "../SettingsPersistence";
 
 describe("environment settings", () => {
+  it('rejects physical properties even from an untyped environment update', () => {
+    const store = create<SettingsSlice>()(createSettingsSlice);
+    store.getState().setEnvironmentPreferences({ windSpeed: 4, mass: 8 } as { windSpeed: number });
+    expect(store.getState().physicsConfig.mass).toBe(.644);
+    expect(store.getState().physicsConfig.windSpeed).toBe(4);
+    expect(SettingsPersistence.readPhysicsConfig().mass).toBe(.644);
+  });
   it('persists pedestrian preference and survives denied storage', () => {
     const store=create<SettingsSlice>()(createSettingsSlice);
     expect(store.getState().pedestriansEnabled).toBe(true);
@@ -56,7 +63,7 @@ describe("environment settings", () => {
     expect(store.getState().realTimeOfDay).toBe(false);
     store.getState().setRealTimeOfDay(true);
     expect(SettingsPersistence.readRealTimeOfDay()).toBe(true);
-    store.getState().setPhysicsConfig({ windDirection: 90 });
+    store.getState().setEnvironmentPreferences({ windDirection: 90 });
     store.getState().setWindPreset("breezy");
     expect(store.getState().physicsConfig).toMatchObject({ windSpeed: 4, windGustStrength: 1, windDirection: 90 });
   });
@@ -65,7 +72,7 @@ describe("environment settings", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     store.getState().setRealTimeOfDay(true);
-    store.getState().setPhysicsConfig({ windSpeed: 4 });
+    store.getState().setEnvironmentPreferences({ windSpeed: 4 });
     expect(store.getState().realTimeOfDay).toBe(true);
     expect(store.getState().physicsConfig.windSpeed).toBe(4);
   });

@@ -1,4 +1,5 @@
 import { MotorModel } from '../physics/MotorModel';
+import { thrustFromRpm, validateThrustModel } from '../physics/ThrustModel';
 import type { DroneState, PhysicsConfig } from '../physics/types';
 import { validateReplay, type FlightReplay } from './FlightReplay';
 import { MOTOR_BENCH, MOTOR_BENCH_SOURCE } from './ParameterProvenance';
@@ -16,8 +17,24 @@ export function staticBenchErrors(config: PhysicsConfig) {
   return { source: MOTOR_BENCH_SOURCE, airframe: 'F60 Pro V 1750KV + T5147-3; 24.8–25.2V static bench',
     method: 'MotorModel, 2s settling at 500Hz; sag disabled to isolate motor/prop static response',
     limitations: 'No transient/shaft-torque/flight holdout; bench throttle is not independently verified as ESC command. Below 20% is extrapolation.',
-    points, maxAbsRpmErrorPct: Math.max(...points.map(p => Math.abs(p.rpmErrorPct))),
+    points, rmsRpmErrorPct: Math.sqrt(points.reduce((sum, p) => sum + p.rpmErrorPct ** 2, 0) / points.length),
+    maxAbsRpmErrorPct: Math.max(...points.map(p => Math.abs(p.rpmErrorPct))),
     maxAbsThrustErrorPct: Math.max(...points.map(p => Math.abs(p.thrustErrorPct))) };
+}
+
+/** Measured RPM isolates propeller force from the ESC-command approximation. */
+export function propellerBenchErrors(config: PhysicsConfig, points: readonly { rpm: number; thrustG: number }[]) {
+  validateThrustModel(config);
+  if (!Array.isArray(points) || !points.length) throw new Error('Propeller validation needs measured points');
+  const errors = points.map(point => {
+    if (!Number.isFinite(point.rpm) || point.rpm <= 0 || !Number.isFinite(point.thrustG) || point.thrustG <= 0) {
+      throw new Error('Measured propeller RPM and thrust must be finite and positive');
+    }
+    const predictedN = thrustFromRpm(point.rpm, config);
+    return { ...point, predictedN, errorPct: 100 * (predictedN / (point.thrustG * .00981) - 1) };
+  });
+  return { points: errors, rmsErrorPct: Math.sqrt(errors.reduce((sum, point) => sum + point.errorPct ** 2, 0) / errors.length),
+    maxAbsErrorPct: Math.max(...errors.map(point => Math.abs(point.errorPct))) };
 }
 
 function distance(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number {
@@ -37,7 +54,7 @@ export function stateErrors(a: DroneState, b: DroneState) {
 export function compareReplays(before: FlightReplay, after: FlightReplay) {
   validateReplay(before);
   validateReplay(after);
-  for (const key of ['schemaVersion', 'kind', 'sampleRateHz', 'dt', 'seed', 'inputKind', 'groundHeight', 'effects', 'conventions', 'initialState'] as const) {
+  for (const key of ['schemaVersion', 'kind', 'sampleRateHz', 'dt', 'seed', 'inputKind', 'groundHeight', 'ratesConfig', 'effects', 'conventions', 'initialState'] as const) {
     if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) throw new Error(`Incompatible replay experiment: ${key}`);
   }
   if (before.samples.length !== after.samples.length) throw new Error('Incompatible replay sample count');

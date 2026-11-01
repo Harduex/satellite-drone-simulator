@@ -16,6 +16,7 @@ import {
   v3Set,
 } from "./types";
 import { MotorModel } from "./MotorModel";
+import { rpmForThrust } from './ThrustModel';
 import { computeAngularDragInto, computeTranslationalDragInto } from "./DragModel";
 
 const GRAVITY = 9.81; // m/s²
@@ -73,6 +74,11 @@ export class DronePhysics {
   private readonly airVelocity: Vector3 = { x: 0, y: 0, z: 0 };
   private propwashPhase = 0;
   private lastPropwashIntensity = 0;
+  private hoverRpm = 0;
+  private hoverMass = NaN;
+  private hoverKt = NaN;
+  private hoverExponent: number | undefined;
+  private hoverReference: number | undefined;
 
   constructor(config: PhysicsConfig) {
     this.config = config;
@@ -133,10 +139,15 @@ export class DronePhysics {
 
     // Translational drag (direction-dependent, body-frame aware)
     const rpms = this.motorModel.state.rpm;
-    const hoverRpm = Math.sqrt(this.config.mass * GRAVITY / (4 * this.config.kT));
+    if (this.hoverMass !== this.config.mass || this.hoverKt !== this.config.kT ||
+        this.hoverExponent !== this.config.thrustRpmExponent || this.hoverReference !== this.config.thrustReferenceRpm) {
+      this.hoverRpm = rpmForThrust(this.config.mass * GRAVITY / 4, this.config);
+      this.hoverMass = this.config.mass; this.hoverKt = this.config.kT;
+      this.hoverExponent = this.config.thrustRpmExponent; this.hoverReference = this.config.thrustReferenceRpm;
+    }
     const coefficient = this.config.rotorDragCoefficient ?? 0;
     const rotorDrag = Number.isFinite(coefficient) && coefficient > 0
-      ? coefficient * (rpms[0]! + rpms[1]! + rpms[2]! + rpms[3]!) / (4 * hoverRpm) : 0;
+      ? coefficient * (rpms[0]! + rpms[1]! + rpms[2]! + rpms[3]!) / (4 * this.hoverRpm) : 0;
     computeTranslationalDragInto(this.airVelocity, state.quaternion, this.config, _drag, rotorDrag);
 
     // Net force = thrust + gravity + drag

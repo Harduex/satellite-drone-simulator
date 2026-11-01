@@ -104,6 +104,8 @@ export interface PhysicsConfig {
   motorSpinDownFactor: number; // multiplier on motorTimeConstant for spin-down (>1 = slower)
   maxThrottleRpm: number;
   motorResponseExponent?: number; // loaded RPM curve; 1 gives linear RPM/command
+  thrustRpmExponent?: number; // default 2; nonquadratic law normalized at thrustReferenceRpm
+  thrustReferenceRpm?: number; // RPM at which kT is expressed in N/RPM²
   propellerPitch?: number; // m; geometric pitch for axial-inflow thrust loss (omit = static thrust)
   dragCoefficient: number;
   referenceArea: number; // m²

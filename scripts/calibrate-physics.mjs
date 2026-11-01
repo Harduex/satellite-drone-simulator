@@ -10,15 +10,17 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
 const args = process.argv.slice(2);
 let output = '.local/calibration/latest', baseline, inputFile, verify = false;
+const validationBenchFiles = [];
 for (let i = 0; i < args.length; i++) {
   const [key, inline] = args[i].split('=', 2);
   if (key === '--verify') verify = true;
-  else if (key === '--output' || key === '--baseline' || key === '--input') {
+  else if (['--output', '--baseline', '--input', '--validation-bench'].includes(key)) {
     const value = inline ?? args[++i];
     if (!value || value.startsWith('--')) throw new Error(`${key} requires a directory`);
     if (key === '--output') output = value;
     else if (key === '--baseline') baseline = value;
-    else inputFile = value;
+    else if (key === '--input') inputFile = value;
+    else validationBenchFiles.push(value);
   } else throw new Error(`Unknown argument ${key}`);
 }
 const outputDir = resolve(output);
@@ -30,21 +32,31 @@ await mkdir(outputDir, { recursive: true });
 const server = await createServer({ root, configFile: false, appType: 'custom',
   optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, ws: false, watch: null } });
 try {
-  const { replayFlight, replayToCsv } = await server.ssrLoadModule('/src/core/calibration/FlightReplay.ts');
+  const { replayFlight, replayToCsv, replayOptionsFromBaseline } = await server.ssrLoadModule('/src/core/calibration/FlightReplay.ts');
   const { calibrationScenarios, convergenceScenario } = await server.ssrLoadModule('/src/core/calibration/Scenarios.ts');
-  const { staticBenchErrors, compareReplays, summarizeReplay, stateErrors } = await server.ssrLoadModule('/src/core/calibration/CalibrationMetrics.ts');
-  const { PHYSICS_PROVENANCE, FIXED_PHYSICS_PROVENANCE } = await server.ssrLoadModule('/src/core/calibration/ParameterProvenance.ts');
+  const { staticBenchErrors, propellerBenchErrors, compareReplays, summarizeReplay, stateErrors } = await server.ssrLoadModule('/src/core/calibration/CalibrationMetrics.ts');
+  const { physicsProvenance, FIXED_PHYSICS_PROVENANCE } = await server.ssrLoadModule('/src/core/calibration/ParameterProvenance.ts');
   const { DEFAULT_DRONE_CONFIG, DEFAULT_RATES } = await server.ssrLoadModule('/src/core/physics/droneConfig.ts');
+  const config = { ...DEFAULT_DRONE_CONFIG, inertia: { ...DEFAULT_DRONE_CONFIG.inertia } };
+  const provenance = physicsProvenance(config);
   const { DEFAULT_ACTUAL_RATES } = await server.ssrLoadModule('/src/core/flight-controller/RatesConfig.ts');
   const { createDefaultDroneState } = await server.ssrLoadModule('/src/core/physics/types.ts');
   const { benchmarkCore } = await server.ssrLoadModule('/src/core/calibration/CoreBenchmark.ts');
   const baselineRuns = baselineDir ? JSON.parse(await readFile(join(baselineDir, 'replays.json'), 'utf8')) : null;
   const baselineReport = baselineDir ? JSON.parse(await readFile(join(baselineDir, 'report.json'), 'utf8')) : null;
   if (baselineReport && (!baselineReport.physicsConfig || baselineReport.schemaVersion !== 1)) throw new Error('Invalid baseline report/configuration');
-  const scenarios = calibrationScenarios();
-  if (inputFile) scenarios.custom = JSON.parse(await readFile(resolve(inputFile), 'utf8'));
-  if (baselineRuns && JSON.stringify(Object.keys(baselineRuns).sort()) !== JSON.stringify(Object.keys(scenarios).sort())) {
+  const configuredScenarios = (rates = DEFAULT_RATES) => calibrationScenarios(rates, config);
+  if (baselineRuns && JSON.stringify(Object.keys(baselineRuns).filter(name => name !== 'custom').sort()) !==
+    JSON.stringify(Object.keys(configuredScenarios()).sort())) {
     throw new Error('Baseline scenario set differs; capture a compatible baseline');
+  }
+  const scenarios = baselineRuns
+    ? Object.fromEntries(Object.entries(baselineRuns).map(([name, replay]) => [name, replayOptionsFromBaseline(replay, config)]))
+    : configuredScenarios();
+  if (inputFile) {
+    const custom = JSON.parse(await readFile(resolve(inputFile), 'utf8'));
+    if (baselineRuns) throw new Error('Use the recorded baseline custom inputs; --input cannot replace a baseline experiment');
+    scenarios.custom = custom;
   }
   const replays = {}, runs = {};
   for (const [name, options] of Object.entries(scenarios)) {
@@ -59,14 +71,14 @@ try {
     await writeFile(join(outputDir, `${name}.csv`), replayToCsv(replay));
   }
   await writeFile(join(outputDir, 'replays.json'), JSON.stringify(replays));
-  const reference = replayFlight(convergenceScenario(2000));
+  const reference = replayFlight(convergenceScenario(2000, config));
   const convergence = [250, 500, 1000].map(hz => {
-    const replay = replayFlight(convergenceScenario(hz));
+    const replay = replayFlight(convergenceScenario(hz, config));
     return { hz, ...stateErrors(reference.samples.at(-1).state, replay.samples.at(-1).state) };
   });
   const ballisticConvergence = [250, 500, 1000].map(hz => {
     const replay = replayFlight({ ...scenarios.coast, dt: 1 / hz, initialState: createDefaultDroneState(100),
-      physicsConfig: { ...DEFAULT_DRONE_CONFIG, dragCoefficient: 0, rotorDragCoefficient: 0 },
+      physicsConfig: { ...config, dragCoefficient: 0, rotorDragCoefficient: 0 },
       inputs: { kind: 'motors', samples: Array.from({ length: hz }, () => ({ m1: 0, m2: 0, m3: 0, m4: 0 })) } });
     return { hz, positionErrorM: Math.abs(replay.samples.at(-1).state.position.z - (100 - 9.81 / 2)) };
   });
@@ -77,11 +89,11 @@ try {
       ...stateErrors(replays[name].samples.at(-1).state, off.samples.at(-1).state) };
   });
   const actualRates = { ...DEFAULT_RATES, model: 'actual', actual: DEFAULT_ACTUAL_RATES };
-  const actualRuns = Object.fromEntries(Object.entries(calibrationScenarios(actualRates)).filter(([, o]) => o.inputs.kind === 'sticks')
+  const actualRuns = Object.fromEntries(Object.entries(configuredScenarios(actualRates)).filter(([, o]) => o.inputs.kind === 'sticks')
     .map(([name, options]) => [name, summarizeReplay(replayFlight(options))]));
   const heapBefore = process.memoryUsage().heapUsed;
-  const coreTiming = benchmarkCore();
-  const actualCoreTiming = benchmarkCore(actualRates);
+  const coreTiming = benchmarkCore(DEFAULT_RATES, config);
+  const actualCoreTiming = benchmarkCore(actualRates, config);
   const heapAfter = process.memoryUsage().heapUsed;
   let verification = { status: 'not-run', command: 'Pass --verify to run full tests and build', tests: null, build: null };
   if (verify) {
@@ -98,17 +110,27 @@ try {
           .flatMap(file => file.assertionResults.map(test => ({ name: test.fullName, status: test.status }))) ?? [] },
       build: { typecheckExitCode: typecheck.status, buildExitCode: build?.status ?? null } };
   }
-  const parameters = Object.fromEntries(Object.entries(DEFAULT_DRONE_CONFIG).map(([key, value]) => [key, {
-    before: baselineReport ? baselineReport.physicsConfig[key] ?? null : null, after: value, ...PHYSICS_PROVENANCE[key],
-    holdoutError: null, decision: !baselineReport ? 'no baseline supplied' : JSON.stringify(baselineReport.physicsConfig[key]) === JSON.stringify(value)
+  const parameters = Object.fromEntries([...new Set([...Object.keys(config), ...Object.keys(baselineReport?.physicsConfig ?? {})])].map(key => [key, {
+    before: baselineReport ? baselineReport.physicsConfig[key] ?? null : null, after: config[key] ?? null, ...provenance[key],
+    holdoutError: null, decision: !baselineReport ? 'no baseline supplied' : JSON.stringify(baselineReport.physicsConfig[key]) === JSON.stringify(config[key])
       ? 'unchanged; no matched-airframe flight measurements supplied' : 'changed; measured holdout improvement must be established separately',
   }]));
   const changedParameters = baselineReport ? Object.keys(parameters).filter(key => JSON.stringify(parameters[key].before) !== JSON.stringify(parameters[key].after)) : null;
-  const staticBench = staticBenchErrors(DEFAULT_DRONE_CONFIG);
+  const staticBench = staticBenchErrors(config);
+  const validationBenches = [];
+  for (const file of validationBenchFiles) {
+    const data = JSON.parse(await readFile(resolve(file), 'utf8'));
+    if (typeof data.source !== 'string' || !/^https?:\/\//.test(data.source) || typeof data.rights !== 'string') {
+      throw new Error('Validation bench requires source URL, rights note and measured points');
+    }
+    validationBenches.push({ source: data.source, rights: data.rights,
+      scope: 'Measured-RPM-to-thrust only; not command, transient or flight validation',
+      before: baselineReport ? propellerBenchErrors(baselineReport.physicsConfig, data.points) : null, after: propellerBenchErrors(config, data.points) });
+  }
   const report = { schemaVersion: 1, sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     sourceDirty: execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim().length > 0,
     runtime: { node: process.version, platform: platform(), arch: arch(), cpu: cpus()[0]?.model ?? 'unknown' },
-    physicsConfig: DEFAULT_DRONE_CONFIG, ratesConfig: DEFAULT_RATES, parameters, fixedPhysicsProvenance: FIXED_PHYSICS_PROVENANCE,
+    physicsConfig: config, validationBenches, ratesConfig: DEFAULT_RATES, parameters, fixedPhysicsProvenance: FIXED_PHYSICS_PROVENANCE,
     staticBench, staticBenchBaseline: baselineReport ? staticBenchErrors(baselineReport.physicsConfig) : null, changedParameters,
     runs, actualRates, actualRuns, convergence: { referenceHz: 2000, durationSeconds: 1, results: convergence }, ballisticConvergence, effectSensitivity,
     coreTiming, coreTimingBaseline: baselineReport?.coreTiming ?? null, actualCoreTiming,

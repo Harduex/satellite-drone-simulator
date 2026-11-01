@@ -1,3 +1,4 @@
+import { rpmForThrust, thrustFromRpm } from '../ThrustModel';
 import { describe, expect, it } from "vitest";
 import { DronePhysics } from "../DronePhysics";
 import { MotorModel } from "../MotorModel";
@@ -40,9 +41,9 @@ describe("reference 5-inch flight envelope", () => {
 
   it("hovers near 15% raw command with ~11:1 static thrust-to-weight", () => {
     const c = DEFAULT_DRONE_CONFIG;
-    const hoverFraction = Math.sqrt(c.mass * 9.81 / (4 * c.kT)) / c.maxThrottleRpm;
+    const hoverFraction = rpmForThrust(c.mass * 9.81 / 4, c) / c.maxThrottleRpm;
     expect(Math.pow(hoverFraction, 1 / c.motorResponseExponent!)).toBeCloseTo(0.153, 2);
-    expect(4 * c.kT * c.maxThrottleRpm ** 2 / (c.mass * 9.81)).toBeCloseTo(11.45, 1);
+    expect(4 * thrustFromRpm(c.maxThrottleRpm, c) / (c.mass * 9.81)).toBeCloseTo(11.45, 1);
   });
 
   it("reaches roughly the advertised 190 km/h in sustained level flight", () => {

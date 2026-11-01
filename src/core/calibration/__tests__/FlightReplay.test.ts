@@ -12,6 +12,13 @@ const options = () => ({
 });
 
 describe('deterministic full-precision replay', () => {
+  it('rejects nonquadratic configuration without a reference and records valid model fields', () => {
+    expect(() => replayFlight({ ...options(), physicsConfig: { ...DEFAULT_DRONE_CONFIG, thrustRpmExponent: 2.1, thrustReferenceRpm: undefined } })).toThrow();
+    const config = { ...DEFAULT_DRONE_CONFIG, thrustRpmExponent: 2.1, thrustReferenceRpm: 30527 };
+    const run = replayFlight({ ...options(), physicsConfig: config });
+    expect(run.physicsConfig.thrustRpmExponent).toBe(2.1);
+    expect(replayFlight({ ...options(), physicsConfig: config })).toEqual(run);
+  });
   it('replays identical seeded inputs exactly, independently of intervening runs', () => {
     const input = options();
     const first = replayFlight(input);

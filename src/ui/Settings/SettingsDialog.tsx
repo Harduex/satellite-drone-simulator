@@ -1,13 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ControllerSetup } from './ControllerSetup';
-import { PhysicsSettings } from './PhysicsSettings';
 import { FlightSettings } from './FlightSettings';
 import { SettingsPanelHeader } from './shared';
 import { useStore } from '../../store';
 import css from './SettingsDialog.module.css';
 import controls from '../controls.module.css';
 
-type Category = 'flight' | 'controller' | 'advanced' | 'developer';
+type Category = 'flight' | 'controller' | 'developer';
 interface Props { onClose: () => void; onExportTelemetry?: () => void; initialCategory?: Category }
 
 export function SettingsDialog({ onClose, onExportTelemetry, initialCategory = 'flight' }: Props) {
@@ -55,7 +54,6 @@ export function SettingsDialog({ onClose, onExportTelemetry, initialCategory = '
             {navigation('flight', 'Flight & environment')}
             {navigation('controller', 'Controller')}
             <p className={controls.eyebrow}>Advanced</p>
-            {navigation('advanced', 'Aircraft tuning')}
             {navigation('developer', 'Developer tools')}
           </nav>
           <p className={css.note}>Changes save automatically.</p>
@@ -63,7 +61,6 @@ export function SettingsDialog({ onClose, onExportTelemetry, initialCategory = '
         <div className={css.content}>
           {category === 'flight' && <FlightSettings onClose={onClose} />}
           {category === 'controller' && <ControllerSetup onClose={onClose} />}
-          {category === 'advanced' && <PhysicsSettings onClose={onClose} />}
           {category === 'developer' && <div>
             <SettingsPanelHeader title="Developer tools" onClose={onClose} />
             <p className={css.note}>Diagnostics and flight troubleshooting.</p>

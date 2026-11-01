@@ -97,10 +97,10 @@ describe("SettingsPersistence.readPhysicsConfig", () => {
     expect(SettingsPersistence.readPhysicsConfig()).toEqual(DEFAULT_DRONE_CONFIG);
   });
 
-  it("merges persisted values with defaults", () => {
+  it("ignores saved aircraft values", () => {
     localStorage.setItem("fpvsim_physics_config", JSON.stringify({ mass: 0.9 }));
     const config = SettingsPersistence.readPhysicsConfig();
-    expect(config.mass).toBe(0.9);
+    expect(config.mass).toBe(DEFAULT_DRONE_CONFIG.mass);
     expect(config.armLength).toBe(DEFAULT_DRONE_CONFIG.armLength);
   });
 

@@ -1,3 +1,4 @@
+import { thrustFromRpm } from '../ThrustModel';
 import { describe, expect, it } from "vitest";
 import { DronePhysics } from "../DronePhysics";
 import { DEFAULT_DRONE_CONFIG, createDefaultDroneState } from "../types";
@@ -35,7 +36,7 @@ describe("motor forces obey rigid-body mechanics", () => {
     const commands = { m1: 0, m2: 0, m3: 0, m4: 0, [key]: 0.4 };
     const out = physics.step(createDefaultDroneState(100), commands, DT);
     const rpm = Math.max(...physics.getMotorModel().state.rpm);
-    const thrust = config.kT * rpm ** 2;
+    const thrust = thrustFromRpm(rpm, config);
     const offset = config.armLength / Math.sqrt(2);
     expect(out.angularVelocity.x / DT).toBeCloseTo(y * offset * thrust / config.inertia.xx, 10);
     expect.soft(out.angularVelocity.y / DT).toBeCloseTo(-x * offset * thrust / config.inertia.yy, 10);

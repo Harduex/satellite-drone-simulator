@@ -3,7 +3,8 @@ import type { PhysicsConfig, RatesConfig } from "../core/physics/types";
 import type { AxisMapping } from "../core/input/AxisMapper";
 import { FlightMode } from "../core/flight-controller/FlightModes";
 import { SettingsPersistence } from "./SettingsPersistence";
-import { resolveWindConfig, WIND_PRESETS } from "../core/physics/WindConfig";
+import { WIND_PRESETS } from "../core/physics/WindConfig";
+import { currentAircraft, type EnvironmentPreferences } from './EnvironmentPreferences';
 
 export interface SavedLocation {
   lat: number;
@@ -36,7 +37,7 @@ export interface SettingsSlice {
   pickerInitialLocation: SavedLocation | null;
   setAxisMapping: (mapping: AxisMapping) => void;
   setRates: (rates: Partial<RatesConfig>) => void;
-  setPhysicsConfig: (config: Partial<PhysicsConfig>) => void;
+  setEnvironmentPreferences: (config: Partial<EnvironmentPreferences>) => void;
   setFlightMode: (mode: FlightMode) => void;
   setFov: (fov: number) => void;
   setCameraTilt: (tilt: number) => void;
@@ -84,7 +85,7 @@ export const createSettingsSlice: StateCreator<SettingsSlice> = (set) => ({
     set({ realTimeOfDay: enabled });
   },
   setWindPreset: (preset) => set((state) => {
-    const next = { ...state.physicsConfig, ...WIND_PRESETS[preset] };
+    const next = currentAircraft({ ...state.physicsConfig, ...WIND_PRESETS[preset] });
     SettingsPersistence.writePhysicsConfig(next);
     return { physicsConfig: next };
   }),
@@ -97,10 +98,10 @@ export const createSettingsSlice: StateCreator<SettingsSlice> = (set) => ({
       SettingsPersistence.writeRates(next);
       return { rates: next };
     }),
-  setPhysicsConfig: (config) =>
+  setEnvironmentPreferences: (config) =>
     set((state) => {
       const combined = { ...state.physicsConfig, ...config };
-      const next = { ...combined, ...resolveWindConfig(combined) };
+      const next = currentAircraft(combined);
       SettingsPersistence.writePhysicsConfig(next);
       return { physicsConfig: next };
     }),

@@ -49,7 +49,7 @@ export function FlightSettings({ onClose }: { onClose: () => void }) {
       </label>
       <p className={css.hint}>Use the current time at your flying location. Turn off for bright solar noon.</p>
       <h3 className={css.sectionTitle}>View & flight conditions</h3>
-      <PhysicsSettings section="flight" onClose={onClose} />
+      <PhysicsSettings />
       <Slider label={volume === 0 ? "Sound · muted" : "Drone sound"} labelWidth={120}
         value={Math.round(volume * 100)} min={0} max={100} unit="%"
         onChange={value => setVolume(value / 100)} />

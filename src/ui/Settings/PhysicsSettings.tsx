@@ -1,16 +1,11 @@
 import { useStore, DEFAULT_FOV, DEFAULT_CAMERA_TILT } from '../../store';
 import { DEFAULT_DRONE_CONFIG } from '../../core/physics/types';
-import { Slider, SettingsPanelHeader } from './shared';
+import { Slider } from './shared';
 import css from './PhysicsSettings.module.css';
 
-interface Props {
-  onClose: () => void;
-  section?: "flight" | "aircraft";
-}
-
-export function PhysicsSettings({ onClose, section = "aircraft" }: Props) {
+export function PhysicsSettings() {
   const config = useStore((s) => s.physicsConfig);
-  const setConfig = useStore((s) => s.setPhysicsConfig);
+  const setConfig = useStore((s) => s.setEnvironmentPreferences);
   const fov = useStore((s) => s.fov);
   const setFov = useStore((s) => s.setFov);
   const cameraTilt = useStore((s) => s.cameraTilt);
@@ -27,7 +22,9 @@ export function PhysicsSettings({ onClose, section = "aircraft" }: Props) {
     setRealTime(false);
     setTraffic(true);
     setPedestrians(true);
-    setConfig(DEFAULT_DRONE_CONFIG);
+    setConfig({ gentleWind: DEFAULT_DRONE_CONFIG.gentleWind, windSpeed: DEFAULT_DRONE_CONFIG.windSpeed,
+      windDirection: DEFAULT_DRONE_CONFIG.windDirection, windGustStrength: DEFAULT_DRONE_CONFIG.windGustStrength,
+      spawnAltitude: DEFAULT_DRONE_CONFIG.spawnAltitude });
     setFov(DEFAULT_FOV);
     setCameraTilt(DEFAULT_CAMERA_TILT);
     setGodMode(false);
@@ -35,10 +32,6 @@ export function PhysicsSettings({ onClose, section = "aircraft" }: Props) {
 
   return (
     <div>
-      {section === "aircraft" && <SettingsPanelHeader title="Aircraft tuning" onClose={onClose} />}
-
-      {section === "flight" && <>
-
       <div className={css.windPresets} role="group" aria-label="Wind presets">
         {(['calm', 'light', 'breezy'] as const).map(preset => (
           <button key={preset} onClick={() => setWindPreset(preset)}>{preset === 'calm' ? 'Calm' : preset === 'light' ? 'Light' : 'Breezy'}</button>
@@ -69,19 +62,12 @@ export function PhysicsSettings({ onClose, section = "aircraft" }: Props) {
 
       <Slider label="Horizontal FOV" value={fov} min={60} max={140} step={1} unit="deg" onChange={setFov} />
       <Slider label="Cam. Tilt" value={cameraTilt} min={0} max={45} step={1} unit="deg" onChange={setCameraTilt} />
-      </>}
-      {section === "aircraft" && <>
-      <Slider label="Mass" value={config.mass} min={0.2} max={1.5} step={0.01} unit="kg" onChange={(v) => setConfig({ mass: v })} />
-      <Slider label="Drag Coeff." value={config.dragCoefficient} min={0.1} max={1.0} step={0.01} onChange={(v) => setConfig({ dragCoefficient: v })} />
-      <Slider label="Motor Lag" value={config.motorTimeConstant * 1000} min={10} max={100} step={1} unit="ms" onChange={(v) => setConfig({ motorTimeConstant: v / 1000 })} />
       <Slider label="Spawn Alt." value={config.spawnAltitude} min={2} max={50} step={1} unit="m" onChange={(v) => setConfig({ spawnAltitude: v })} />
 
-
       <button onClick={handleReset} className={css.resetButton}>
-        Reset aircraft and flight defaults
+        Reset flight preferences
       </button>
-      <p className={css.resetHint}>Resets aircraft, camera, God mode, daylight, traffic and pedestrians. Controller mappings are preserved.</p>
-      </>}
+      <p className={css.resetHint}>Resets wind, spawn altitude, camera, God mode, daylight, traffic and pedestrians. Controller mappings are preserved.</p>
     </div>
   );
 }

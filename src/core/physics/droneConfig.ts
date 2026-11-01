@@ -23,14 +23,16 @@ export const DEFAULT_DRONE_CONFIG: PhysicsConfig = {
   // Component-mass estimate for a central battery/body plus four motors and arms.
   inertia: { xx: 0.00165, yy: 0.00125, zz: 0.0027 },
   // Fit to F60 Pro V 1750KV / T5147-3 static thrust/RPM data at 24.8–25.2V.
-  kT: 1.94e-8,
+  kT: 1.9966117135414938e-8,
+  maxThrottleRpm: 30111.797911259848,
+  motorResponseExponent: 0.6189355448467609,
+  thrustRpmExponent: 2.1003802590168905,
+  thrustReferenceRpm: 30527,
   // Estimate: implied shaft power kQ*rpm²*ω is ~67–77% of the bench's measured
   // electrical power (53.6–1002.8 W), a plausible motor+ESC efficiency.
   kQ: 2.5e-10,
   motorTimeConstant: 0.018,
   motorSpinDownFactor: 1.3,
-  maxThrottleRpm: 30527,
-  motorResponseExponent: 0.65,
   // T5147-3 geometric pitch (4.7 in); drives the axial-inflow thrust loss.
   propellerPitch: 0.1194,
   // Effective Cd*A is a flight-envelope estimate (level top speed ≈ the

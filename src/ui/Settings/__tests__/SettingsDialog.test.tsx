@@ -19,14 +19,14 @@ afterEach(() => {
 });
 function button(label: string) { return [...host.querySelectorAll('button')].find(b => b.textContent === label)!; }
 
-it('keeps aircraft tuning and telemetry behind their own categories without changing mappings', () => {
+it('keeps flight preferences and developer telemetry without aircraft tuning or mapping changes', () => {
   const mapping = useStore.getState().axisMapping;
   const exportTelemetry = vi.fn();
   act(() => root.render(<SettingsDialog onClose={vi.fn()} onExportTelemetry={exportTelemetry} />));
   expect(host.querySelector('[aria-label="Mass"]')).toBeNull();
   expect(host.textContent).not.toContain('Export Telemetry');
-  act(() => button('Aircraft tuning').click());
-  expect(host.querySelector('[aria-label="Mass"]')).not.toBeNull();
+  expect(button('Aircraft tuning')).toBeUndefined();
+  expect(host.textContent).toContain('Spawn Alt.');
   act(() => button('Developer tools').click());
   act(() => button('Export Telemetry').click());
   expect(exportTelemetry).toHaveBeenCalledOnce();

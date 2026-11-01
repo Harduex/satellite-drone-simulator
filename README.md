@@ -299,7 +299,7 @@ src/
 - Euler integration at 500Hz; render frames catch up at 10 FPS or above
 - Catch-up limited to 100ms after a render stall or inactive tab
 - Radio sampled for each physics step (browser device updates may be slower)
-- Loaded RPM curve (`RPM = maxRPM * command^0.65`), thrust `kT * RPM²`; hover near 15% raw command, ~11:1 static thrust-to-weight
+- Loaded RPM curve (`RPM = maxRPM * command^0.618935545`), normalized RPM/thrust power law; hover near 15% raw command, ~11:1 static thrust-to-weight
 - Axial-inflow thrust loss: thrust falls linearly to zero at prop pitch speed (climb/forward flight)
 - Quadratic angular drag (`-k * |omega| * omega`)
 - Direction-dependent translational drag (3x vertical multiplier for downwash)
@@ -326,7 +326,7 @@ Potential realism extensions: [ground effect](https://arxiv.org/abs/2506.19424) 
 | Parameter | Value | Basis |
 |---|---|---|
 | Mass, wheelbase | 644g, 225mm | Published: [iFlight Nazgul Evoque F5 V2](https://shop.iflight.com/Nazgul-Evoque-F5-V2-6S-Pro1954) (with 6S 1400mAh) |
-| Max RPM, `kT`, RPM curve | 30527, 1.94e-8 N/RPM², exp 0.65 | Fit to [T-Motor F60 Pro V 1750KV + T5147-3 bench](https://www.ligpower.com/cn/product/f60prov-fpv-motor.html) (RPM within 6%, thrust within 10% at 20–100%) |
+| Max RPM, `kT`, RPM curve | 30111.798, 1.9966117e-8 N/RPM² at 30527 RPM, command exp 0.618935545, thrust exp 2.100380259 | Fit to [T-Motor F60 Pro V 1750KV + T5147-3 bench](https://www.ligpower.com/cn/product/f60prov-fpv-motor.html) (RPM within 6%, thrust within 10% at 20–100%) |
 | Prop pitch, diameter | 4.7in, 5.1in (0.1295m) | T5147-3 geometry |
 | `kQ` | 2.5e-10 | Estimate: implied shaft power ≈ 67–77% of bench electrical power |
 | Inertia | 0.00165 / 0.00125 / 0.0027 kg·m² | Estimate: point-mass motors, arms, central battery/body |
@@ -341,9 +341,10 @@ Not modeled: battery discharge/depletion, current limits, motor heating,
 Bench power figures inform estimates only; there is no battery depletion simulation.
 Hover below 20% command is extrapolated from the bench curve.
 
-Saved custom settings are preserved. Physics Settings → Reset to Defaults applies
-the baseline physics and camera setup. These defaults are a representative
-starting point, not a calibration against recorded real-world flight data.
+One canonical aircraft is used automatically; saved physical overrides are ignored.
+Controller, rates, camera and other nonphysical preferences are preserved. Flight &
+environment contains wind/spawn preferences and their reset. Dynamic coefficients
+remain representative estimates, not a calibration against matched real flight data.
 
 Automated validation checks individual motor torques against `r × F` and
 opposing propeller reaction, rotor gyroscopic precession, gravity, inverted thrust,
@@ -362,6 +363,9 @@ handling, battery behavior or propwash against a specific physical airframe. Rea
 under [R1 in the roadmap](docs/ROADMAP.md).
 
 Development calibration: [deterministic replay, raw 500Hz export and reports](docs/experiments/physics-calibration.md).
+The measured static propulsion fit is automatic. Published RPM RMS error improves 2.013% → 1.355%;
+separate F40 bench measured-RPM/thrust RMS improves 5.054% → 4.465%. All flights
+resolve current physical defaults without profiles or activation controls. Matched target flight dynamics remain unvalidated.
 Settings → Controller → Flight rates offers opt-in Betaflight Actual rates with independent
 center sensitivity, maximum rate and expo per axis. The original polynomial model remains
 the default; switching models preserves both sets of values.
