@@ -14,6 +14,8 @@ import { TrafficController } from './TrafficController';
 import { PedestrianController } from './PedestrianController';
 import { BirdController } from './BirdController';
 import { createRecordingFrameSource } from '../world/RecordingFrameSource';
+import type { IWorldBackend } from '../world/backend/IWorldBackend';
+import { CesiumWorldBackend } from '../world/backend/CesiumWorldBackend';
 import { useStore } from "../store";
 import { meanWindInto, resolveWindConfig } from "../core/physics/WindConfig";
 import type { SavedLocation } from "../store/settingsSlice";
@@ -31,6 +33,7 @@ export class SimSession {
   private cesiumManager: CesiumManager;
   private tileLoader: TileLoader;
   private gameLoop: GameLoop | null = null;
+  private activeBackend: IWorldBackend | null = null;
   private spawnOrigin: SpawnOrigin | null = null;
   private isStarting = false;
   private isRandomizing = false;
@@ -52,7 +55,10 @@ export class SimSession {
     this.cesiumManager = cesiumManager;
     this.tileLoader = new TileLoader();
     this.flightRecorder = new FlightRecorder({
-      createFrameSource: () => createRecordingFrameSource(this.cesiumManager.getViewer()),
+      createFrameSource: () =>
+        this.activeBackend
+          ? this.activeBackend.createRecordingFrameSource()
+          : createRecordingFrameSource(this.cesiumManager.getViewer()),
       createAudioSource: () => this.droneAudio.createRecordingSource(),
       publish: snapshot => useStore.getState().setRecording(snapshot),
     });
@@ -270,14 +276,22 @@ export class SimSession {
       sceneExclusions.push(cloudCollection);
     }
 
-    this.gameLoop = new GameLoop({
+    const backend = new CesiumWorldBackend({
       viewer,
       enuFrame,
+      terrainSampler,
+      spawnPosition: spawnPoint,
+      sceneExclusions,
+      fov: store.fov,
+      cameraTilt: store.cameraTilt,
+    });
+    this.activeBackend = backend;
+
+    this.gameLoop = new GameLoop({
+      backend,
       physicsConfig: { ...store.physicsConfig, spawnAltitude: spawnAlt },
       ratesConfig: store.rates,
-      terrainSampler,
       initialPosition: spawnPoint,
-      sceneExclusions,
       audio: this.droneAudio,
       timings: this.timings,
     });
