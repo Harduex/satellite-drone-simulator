@@ -10,16 +10,6 @@ import css from './LocationPicker.module.css';
 import { FlightMinimap } from '../SimView/FlightMinimap';
 import minimapCss from '../SimView/FlightMinimap.module.css';
 
-// Ensure Google Places autocomplete dropdown renders above everything
-const GLOBAL_STYLE_ID = 'fpvsim-pac-style';
-function ensureAutocompleteStyles() {
-  if (document.getElementById(GLOBAL_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = GLOBAL_STYLE_ID;
-  style.textContent = `.pac-container { z-index: 10000 !important; }`;
-  document.head.appendChild(style);
-}
-
 interface Props {
   compact?: boolean;
   onOpenPlaces?: (selection: SavedLocation | null) => void;
@@ -53,7 +43,6 @@ export function LocationPicker({ onFlyHere, onOpenPlaces, compact = false }: Pro
   const navigation = useStore(s => s.navigation);
 
   useEffect(() => {
-    ensureAutocompleteStyles();
     const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string;
     if (!apiKey || !mapContainerRef.current || !searchInputRef.current) {
       if (!apiKey) setMapError('Google Maps API key not configured');

@@ -4,7 +4,10 @@ import { MapController } from '../MapController';
 
 const loader = vi.hoisted(() => ({ wait: Promise.resolve() as Promise<void> }));
 vi.mock('@googlemaps/js-api-loader', () => ({ setOptions: vi.fn(), importLibrary: () => loader.wait }));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  document.body.innerHTML = '';
+});
 
 it('does not create a billable map after pending initialization is destroyed', async () => {
   let release!: () => void;
@@ -128,4 +131,125 @@ it('throws an error when geocoder finds no results', async () => {
   await expect(controller.locateQuery('Unknown non-existent location 123456789')).rejects.toThrow(
     'Location not found',
   );
+  controller.destroy();
+});
+
+it('fetches and selects suggestions via Places API (New) AutocompleteSuggestion', async () => {
+  vi.useFakeTimers();
+  try {
+    const panTo = vi.fn();
+    const setZoom = vi.fn();
+    const createMap = vi.fn(function () {
+      return { addListener: vi.fn(), panTo, setZoom };
+    });
+    const AdvancedMarkerElement = vi.fn(function () {
+      return { position: null, map: null };
+    });
+    const fetchFields = vi.fn().mockResolvedValue(undefined);
+    const placeObj = {
+      fetchFields,
+      location: { lat: () => 48.8566, lng: () => 2.3522 },
+      displayName: 'Paris',
+      formattedAddress: 'Paris, France',
+    };
+    const fetchAutocompleteSuggestions = vi.fn().mockResolvedValue({
+      suggestions: [
+        {
+          placePrediction: {
+            text: { text: 'Paris, France' },
+            mainText: { text: 'Paris' },
+            secondaryText: { text: 'France' },
+            toPlace: () => placeObj,
+          },
+        },
+      ],
+    });
+    const AutocompleteSessionToken = vi.fn(function () {
+      return { token: 'session-1' };
+    });
+
+    vi.stubGlobal('google', {
+      maps: {
+        Map: createMap,
+        event: { clearInstanceListeners: vi.fn() },
+        marker: { AdvancedMarkerElement },
+        places: {
+          AutocompleteSuggestion: { fetchAutocompleteSuggestions },
+          AutocompleteSessionToken,
+        },
+      },
+    });
+
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    const controller = new MapController();
+    const onSelect = vi.fn();
+    controller.onLocationSelect = onSelect;
+    await controller.init(document.createElement('div'), 'test-key', input);
+
+    input.value = 'Paris';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(fetchAutocompleteSuggestions).toHaveBeenCalledWith({
+      input: 'Paris',
+      sessionToken: { token: 'session-1' },
+    });
+
+    const option = document.querySelector('[role="listbox"] [role="option"]') as HTMLElement;
+    expect(option).not.toBeNull();
+    expect(option.textContent).toContain('Paris');
+    expect(option.textContent).toContain('France');
+
+    option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fetchFields).toHaveBeenCalledWith({
+      fields: ['location', 'displayName', 'formattedAddress'],
+    });
+    expect(panTo).toHaveBeenCalledWith({ lat: 48.8566, lng: 2.3522 });
+    expect(setZoom).toHaveBeenCalledWith(16);
+    expect(onSelect).toHaveBeenCalledWith({
+      lat: 48.8566,
+      lng: 2.3522,
+      name: 'Paris',
+    });
+    expect(input.value).toBe('Paris, France');
+
+    controller.destroy();
+    input.remove();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('skips Places API (New) suggestions when input is raw coordinates', async () => {
+  vi.useFakeTimers();
+  try {
+    const fetchAutocompleteSuggestions = vi.fn();
+    vi.stubGlobal('google', {
+      maps: {
+        Map: vi.fn(function () { return { addListener: vi.fn() }; }),
+        event: { clearInstanceListeners: vi.fn() },
+        places: {
+          AutocompleteSuggestion: { fetchAutocompleteSuggestions },
+        },
+      },
+    });
+
+    const input = document.createElement('input');
+    const controller = new MapController();
+    await controller.init(document.createElement('div'), 'test-key', input);
+
+    input.value = '48.8584, 2.2945';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(fetchAutocompleteSuggestions).not.toHaveBeenCalled();
+    controller.destroy();
+  } finally {
+    vi.useRealTimers();
+  }
 });

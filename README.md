@@ -39,7 +39,7 @@ VITE_CESIUM_ION_ACCESS_TOKEN=your_token_here
 1. Go to [console.cloud.google.com](https://console.cloud.google.com) and link a **Billing** account to the project (Google Maps Platform requires active billing even within the free monthly tier).
 2. Enable all four APIs under **APIs & Services → Library**:
    - **Maps JavaScript API**
-   - **Places API** *(the search box uses `google.maps.places.Autocomplete`, which requires the legacy **Places API**, not only **Places API (New)**; raw `lat, lng` coordinate entry works without Places)*
+   - **Places API (New)** *(powers live search suggestions in the location picker)*
    - **Geocoding API** *(used when clicking **Locate** or pressing Enter on an address)*
    - **Elevation API**
 3. Create an API key under **APIs & Services → Credentials** and add it to `.env`.

@@ -3,10 +3,28 @@ import type { FlightNavigationSnapshot } from '../../store/droneSlice';
 import { colors } from '../theme';
 import { parseCoordinates } from './coordinateParser';
 
+type PlacePredictionLike = {
+  text?: { text?: string };
+  mainText?: { text?: string };
+  secondaryText?: { text?: string };
+  toPlace: () => {
+    fetchFields: (opts: { fields: string[] }) => Promise<unknown>;
+    location?: { lat: number | (() => number); lng: number | (() => number) } | null;
+    displayName?: string | null;
+    formattedAddress?: string | null;
+  };
+};
+
+type AutocompleteSuggestionApi = {
+  fetchAutocompleteSuggestions: (request: {
+    input: string;
+    sessionToken?: unknown;
+  }) => Promise<{ suggestions?: Array<{ placePrediction?: PlacePredictionLike | null }> }>;
+};
+
 export class MapController {
   private map: google.maps.Map | null = null;
   private marker: google.maps.marker.AdvancedMarkerElement | null = null;
-  private autocomplete: google.maps.places.Autocomplete | null = null;
   private geocoder: google.maps.Geocoder | null = null;
   private flightMode = false;
   private destroyed = false;
@@ -16,6 +34,14 @@ export class MapController {
   private droneArrow: HTMLElement | null = null;
   private homeEl: HTMLElement | null = null;
   private container: HTMLElement | null = null;
+  private searchInput: HTMLInputElement | null = null;
+  private dropdownEl: HTMLDivElement | null = null;
+  private sessionToken: unknown = null;
+  private suggestions: PlacePredictionLike[] = [];
+  private activeIndex = -1;
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private requestGeneration = 0;
+  private cleanupAutocomplete: (() => void) | null = null;
   onLocationSelect:
     | ((location: { lat: number; lng: number; name: string }) => void)
     | null = null;
@@ -71,25 +97,305 @@ export class MapController {
       });
     });
 
-    // Places Autocomplete
-    this.autocomplete = new google.maps.places.Autocomplete(searchInput, {
-      fields: ["geometry", "name", "formatted_address"],
+    // Places API (New) AutocompleteSuggestion
+    this.setupPlacesAutocomplete(searchInput);
+    return true;
+  }
+
+  private getSuggestionApi(): AutocompleteSuggestionApi | null {
+    if (typeof google === 'undefined') return null;
+    const places = google.maps?.places as
+      | (typeof google.maps.places & { AutocompleteSuggestion?: AutocompleteSuggestionApi })
+      | undefined;
+    const api = places?.AutocompleteSuggestion;
+    return api && typeof api.fetchAutocompleteSuggestions === 'function' ? api : null;
+  }
+
+  private createSessionToken(): unknown {
+    if (typeof google === 'undefined') return undefined;
+    const TokenCtor = (
+      google.maps?.places as
+        | (typeof google.maps.places & { AutocompleteSessionToken?: new () => unknown })
+        | undefined
+    )?.AutocompleteSessionToken;
+    return typeof TokenCtor === 'function' ? new TokenCtor() : undefined;
+  }
+
+  private setupPlacesAutocomplete(searchInput: HTMLInputElement): void {
+    this.searchInput = searchInput;
+    searchInput.setAttribute('autocomplete', 'off');
+
+    const dropdown = document.createElement('div');
+    dropdown.setAttribute('role', 'listbox');
+    dropdown.setAttribute('aria-label', 'Place suggestions');
+    Object.assign(dropdown.style, {
+      position: 'fixed',
+      zIndex: '10000',
+      display: 'none',
+      maxHeight: '240px',
+      overflowY: 'auto',
+      background: 'var(--color-surface-container-low, #1c1c1f)',
+      border: '1px solid var(--color-outline-variant, #2b2b30)',
+      borderRadius: 'var(--radius-control, 2px)',
+      boxShadow: 'var(--shadow-panel, 0 8px 24px rgba(0, 0, 0, 0.45))',
+      color: 'var(--color-on-surface, #f0eeeb)',
+      fontFamily: 'var(--font-body, sans-serif)',
+      fontSize: '13px',
     });
-    this.autocomplete!.addListener("place_changed", () => {
-      const place = this.autocomplete?.getPlace();
-      if (!place?.geometry?.location) return;
-      const lat = place.geometry.location.lat();
-      const lng = place.geometry.location.lng();
+    document.body.appendChild(dropdown);
+    this.dropdownEl = dropdown;
+
+    const onInput = () => {
+      if (this.destroyed || this.flightMode) return;
+      if (this.debounceTimer) {
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+      }
+      const query = searchInput.value.trim();
+      if (query.length < 2 || parseCoordinates(query)) {
+        this.requestGeneration++;
+        this.hideSuggestions();
+        return;
+      }
+      const gen = ++this.requestGeneration;
+      this.debounceTimer = setTimeout(() => {
+        this.debounceTimer = null;
+        void this.fetchSuggestions(query, gen);
+      }, 220);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!this.dropdownEl || this.dropdownEl.style.display === 'none' || this.suggestions.length === 0) {
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        this.setActiveSuggestion((this.activeIndex + 1) % this.suggestions.length);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        this.setActiveSuggestion(
+          this.activeIndex <= 0 ? this.suggestions.length - 1 : this.activeIndex - 1,
+        );
+      } else if (e.key === 'Enter' && this.activeIndex >= 0) {
+        e.preventDefault();
+        const chosen = this.suggestions[this.activeIndex];
+        if (chosen) void this.selectSuggestion(chosen);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.hideSuggestions();
+      }
+    };
+
+    const onDocMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (target === searchInput || dropdown.contains(target)) return;
+      this.hideSuggestions();
+    };
+
+    const onReposition = () => {
+      if (this.dropdownEl && this.dropdownEl.style.display !== 'none') {
+        this.positionDropdown();
+      }
+    };
+
+    searchInput.addEventListener('input', onInput);
+    searchInput.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onDocMouseDown);
+    window.addEventListener('resize', onReposition);
+    window.addEventListener('scroll', onReposition, true);
+
+    this.cleanupAutocomplete = () => {
+      searchInput.removeEventListener('input', onInput);
+      searchInput.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onDocMouseDown);
+      window.removeEventListener('resize', onReposition);
+      window.removeEventListener('scroll', onReposition, true);
+    };
+  }
+
+  private async fetchSuggestions(query: string, generation: number): Promise<void> {
+    const api = this.getSuggestionApi();
+    if (!api || this.destroyed || this.flightMode) return;
+
+    if (!this.sessionToken) {
+      this.sessionToken = this.createSessionToken();
+    }
+
+    try {
+      const request: { input: string; sessionToken?: unknown } = { input: query };
+      if (this.sessionToken) request.sessionToken = this.sessionToken;
+      const response = await api.fetchAutocompleteSuggestions(request);
+      if (this.destroyed || this.flightMode || generation !== this.requestGeneration) return;
+
+      const predictions = (response?.suggestions ?? [])
+        .map((s) => s.placePrediction)
+        .filter((p): p is PlacePredictionLike => Boolean(p));
+
+      if (predictions.length === 0) {
+        this.hideSuggestions();
+        return;
+      }
+
+      this.suggestions = predictions;
+      this.activeIndex = -1;
+      this.renderSuggestions();
+    } catch (err) {
+      console.warn('Places autocomplete failed:', err);
+      if (generation === this.requestGeneration) {
+        this.hideSuggestions();
+      }
+    }
+  }
+
+  private renderSuggestions(): void {
+    const dropdown = this.dropdownEl;
+    if (!dropdown) return;
+    dropdown.innerHTML = '';
+
+    this.suggestions.forEach((prediction, index) => {
+      const item = document.createElement('div');
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', index === this.activeIndex ? 'true' : 'false');
+      Object.assign(item.style, {
+        padding: '9px 12px',
+        cursor: 'pointer',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '2px',
+        borderBottom:
+          index < this.suggestions.length - 1
+            ? '1px solid var(--color-outline-variant, #2b2b30)'
+            : 'none',
+        background:
+          index === this.activeIndex
+            ? 'var(--color-surface-container-high, #2b2b30)'
+            : 'transparent',
+      });
+
+      const primary = document.createElement('span');
+      primary.textContent =
+        prediction.mainText?.text ?? prediction.text?.text ?? '';
+      Object.assign(primary.style, {
+        color:
+          index === this.activeIndex
+            ? 'var(--color-primary, #ffbd70)'
+            : 'var(--color-on-surface, #f0eeeb)',
+        fontWeight: '500',
+        lineHeight: '1.3',
+      });
+      item.appendChild(primary);
+
+      const secondaryText = prediction.secondaryText?.text;
+      if (secondaryText) {
+        const secondary = document.createElement('span');
+        secondary.textContent = secondaryText;
+        Object.assign(secondary.style, {
+          color: 'var(--color-on-surface-muted, #9a9894)',
+          fontSize: '11px',
+          lineHeight: '1.3',
+        });
+        item.appendChild(secondary);
+      }
+
+      item.addEventListener('mouseenter', () => {
+        this.setActiveSuggestion(index);
+      });
+      item.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        void this.selectSuggestion(prediction);
+      });
+
+      dropdown.appendChild(item);
+    });
+
+    dropdown.style.display = 'block';
+    this.positionDropdown();
+  }
+
+  private setActiveSuggestion(index: number): void {
+    this.activeIndex = index;
+    const dropdown = this.dropdownEl;
+    if (!dropdown) return;
+    Array.from(dropdown.children).forEach((child, i) => {
+      const el = child as HTMLElement;
+      const active = i === index;
+      el.setAttribute('aria-selected', active ? 'true' : 'false');
+      el.style.background = active
+        ? 'var(--color-surface-container-high, #2b2b30)'
+        : 'transparent';
+      const primary = el.firstElementChild as HTMLElement | null;
+      if (primary) {
+        primary.style.color = active
+          ? 'var(--color-primary, #ffbd70)'
+          : 'var(--color-on-surface, #f0eeeb)';
+      }
+    });
+  }
+
+  private positionDropdown(): void {
+    const dropdown = this.dropdownEl;
+    const input = this.searchInput;
+    if (!dropdown || !input) return;
+
+    const anchor = input.closest('label') ?? input;
+    const rect = anchor.getBoundingClientRect();
+    const gap = 4;
+    const spaceBelow = window.innerHeight - rect.bottom - gap;
+    const spaceAbove = rect.top - gap;
+    const openAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
+
+    dropdown.style.left = `${Math.round(rect.left)}px`;
+    dropdown.style.width = `${Math.round(rect.width)}px`;
+    if (openAbove) {
+      dropdown.style.top = '';
+      dropdown.style.bottom = `${Math.round(window.innerHeight - rect.top + gap)}px`;
+      dropdown.style.maxHeight = `${Math.max(120, Math.min(260, Math.floor(spaceAbove - 8)))}px`;
+    } else {
+      dropdown.style.bottom = '';
+      dropdown.style.top = `${Math.round(rect.bottom + gap)}px`;
+      dropdown.style.maxHeight = `${Math.max(120, Math.min(260, Math.floor(spaceBelow - 8)))}px`;
+    }
+  }
+
+  private hideSuggestions(): void {
+    this.suggestions = [];
+    this.activeIndex = -1;
+    if (this.dropdownEl) {
+      this.dropdownEl.style.display = 'none';
+      this.dropdownEl.innerHTML = '';
+    }
+  }
+
+  private async selectSuggestion(prediction: PlacePredictionLike): Promise<void> {
+    this.requestGeneration++;
+    this.hideSuggestions();
+
+    try {
+      const place = prediction.toPlace();
+      await place.fetchFields({ fields: ['location', 'displayName', 'formattedAddress'] });
+      if (this.destroyed || !place.location) return;
+
+      const lat =
+        typeof place.location.lat === 'function' ? place.location.lat() : place.location.lat;
+      const lng =
+        typeof place.location.lng === 'function' ? place.location.lng() : place.location.lng;
+      const name =
+        place.displayName ||
+        place.formattedAddress ||
+        prediction.text?.text ||
+        `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+
+      if (this.searchInput) {
+        this.searchInput.value = place.formattedAddress || name;
+      }
+      this.sessionToken = null;
       this.setMarker(lat, lng);
       this.flyTo(lat, lng, 16);
-      this.onLocationSelect?.({
-        lat,
-        lng,
-        name: place.name ?? place.formatted_address ??
-          `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-      });
-    });
-    return true;
+      this.onLocationSelect?.({ lat, lng, name });
+    } catch (err) {
+      console.warn('Failed to fetch place details:', err);
+    }
   }
 
   async locateQuery(query: string): Promise<{ lat: number; lng: number; name: string }> {
@@ -97,6 +403,8 @@ export class MapController {
     if (!trimmed) {
       throw new Error("Query cannot be empty");
     }
+    this.requestGeneration++;
+    this.hideSuggestions();
 
     // 1. Try coordinate parsing
     const parsed = parseCoordinates(trimmed);
@@ -141,6 +449,14 @@ export class MapController {
 
   setFlightMode(enabled: boolean): void {
     this.flightMode = enabled;
+    if (enabled) {
+      this.requestGeneration++;
+      if (this.debounceTimer) {
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+      }
+      this.hideSuggestions();
+    }
     this.map?.setOptions({
       disableDefaultUI: true, zoomControl: !enabled, gestureHandling: enabled ? 'none' : 'auto',
       keyboardShortcuts: !enabled, clickableIcons: !enabled, heading: 0, tilt: 0,
@@ -234,16 +550,28 @@ export class MapController {
 
   destroy(): void {
     this.destroyed = true;
+    this.requestGeneration++;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    this.cleanupAutocomplete?.();
+    this.cleanupAutocomplete = null;
+    this.hideSuggestions();
+    this.dropdownEl?.remove();
+    this.dropdownEl = null;
+    this.searchInput = null;
+    this.sessionToken = null;
     this.onLocationSelect = null;
     this.geocoder = null;
-    if (this.map) google.maps.event.clearInstanceListeners(this.map);
-    if (this.autocomplete) google.maps.event.clearInstanceListeners(this.autocomplete);
+    if (this.map && typeof google !== 'undefined') {
+      google.maps?.event?.clearInstanceListeners(this.map);
+    }
     if (this.marker) this.marker.map = null;
     if (this.droneMarker) this.droneMarker.map = null;
     if (this.homeMarker) this.homeMarker.map = null;
     this.trail?.setMap(null);
     this.map = null;
     this.marker = null;
-    this.autocomplete = null;
   }
 }
