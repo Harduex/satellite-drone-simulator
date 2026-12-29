@@ -190,7 +190,9 @@ export class GameLoop {
     this.keyboardInput.stop();
     window.removeEventListener('keydown', this.handleRecoveryKey);
     useStore.getState().updateLiveSticks({ throttle: 0, yaw: 0, roll: 0, pitch: 0 });
-    this.backend.dispose();
+    if (this.backend instanceof CesiumWorldBackend) {
+      this.backend.dispose();
+    }
   }
 
   reset(): void {

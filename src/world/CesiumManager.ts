@@ -43,7 +43,12 @@ export class CesiumManager {
   private cloudVelocity = new Cesium.Cartesian3();
   private driftingClouds: { cloud: Cesium.CumulusCloud; origin: Cesium.Cartesian3 }[] = [];
 
+  isInitialized(): boolean {
+    return this.viewer !== null;
+  }
+
   init(containerId: string): void {
+    if (this.viewer) return;
     const ionToken = import.meta.env.VITE_CESIUM_ION_ACCESS_TOKEN?.trim();
     if (!ionToken) {
       throw new Error("Set VITE_CESIUM_ION_ACCESS_TOKEN in .env and restart the dev server.");

@@ -106,4 +106,27 @@ describe('PauseMenu copy location', () => {
     await act(async () => button.click());
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it('hides Google-only location actions when worldMode is fpvmap', () => {
+    act(() => root.render(
+      <PauseMenu
+        worldMode="fpvmap"
+        onResume={vi.fn()}
+        onRestart={vi.fn()}
+        onOpenPlaces={vi.fn()}
+        onRandomLocation={vi.fn(async () => {})}
+        onSaveCurrentAsDefault={vi.fn()}
+        onCopyLocation={vi.fn(async () => true)}
+        onChangeLocation={vi.fn(async () => {})}
+      />,
+    ));
+    const l = labels();
+    expect(l).toContain('Resume');
+    expect(l).toContain('Restart from home');
+    expect(l).toContain('Change Map');
+    expect(l).not.toContain('Places');
+    expect(l).not.toContain('Random Location');
+    expect(l).not.toContain('Save Current As Default');
+    expect(l).not.toContain('Copy Location');
+  });
 });

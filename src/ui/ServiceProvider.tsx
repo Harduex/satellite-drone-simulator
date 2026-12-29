@@ -21,8 +21,11 @@ export function ServiceProvider({ children }: { children: React.ReactNode }) {
 
   if (!servicesRef.current) {
     const cesiumManager = new CesiumManager();
-    cesiumManager.init('cesium-container');
-    cesiumManager.hideContainer();
+    const ionToken = (import.meta.env.VITE_CESIUM_ION_ACCESS_TOKEN as string | undefined)?.trim();
+    if (ionToken) {
+      cesiumManager.init('cesium-container');
+      cesiumManager.hideContainer();
+    }
     const simSession = new SimSession(cesiumManager);
     servicesRef.current = { cesiumManager, simSession };
   }

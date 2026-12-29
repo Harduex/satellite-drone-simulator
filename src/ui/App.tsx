@@ -1,8 +1,7 @@
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useCallback, useState } from 'react';
 import { useStore } from '../store';
 import { LocationPicker } from './LocationPicker/LocationPicker';
 import { SimView } from './SimView/SimView';
-import { SetupRequired } from './SetupRequired';
 import { ServiceProvider, useServices } from './ServiceProvider';
 import { DeveloperOverlay } from './DeveloperOverlay/DeveloperOverlay';
 import { PlacesDialog } from './Places/PlacesDialog';
@@ -10,12 +9,6 @@ import type { SavedLocation } from '../store/settingsSlice';
 import { RecordingControls } from './RecordingControls/RecordingControls';
 
 export function App() {
-  const hasApiKeys = useRef(checkApiKeys());
-
-  if (!hasApiKeys.current) {
-    return <SetupRequired />;
-  }
-
   return (
     <ServiceProvider>
       <AppContent />
@@ -25,6 +18,7 @@ export function App() {
 
 function AppContent() {
   const phase = useStore((s) => s.phase);
+  const worldMode = useStore((s) => s.worldMode);
   const [places, setPlaces] = useState<{ selection: SavedLocation | null } | null>(null);
   const { simSession } = useServices();
 
@@ -44,14 +38,19 @@ function AppContent() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleKeyDown]);
 
+  const hideLocationPicker = phase !== 'PICKER' && worldMode === 'fpvmap';
+
   return (
     <>
       <RecordingControls session={simSession} />
       <DeveloperOverlay session={simSession} />
-      <LocationPicker compact={phase !== 'PICKER'}
-        onOpenPlaces={selection => setPlaces({ selection })}
-        onFlyHere={(location) => simSession.startSession(location)}
-      />
+      {!hideLocationPicker && (
+        <LocationPicker compact={phase !== 'PICKER'}
+          onOpenPlaces={selection => setPlaces({ selection })}
+          onFlyHere={(location) => simSession.startSession(location)}
+          onFlyFpvMap={(map, spawnId) => simSession.startFpvMapSession(map, spawnId)}
+        />
+      )}
       {(phase === 'FLYING' || phase === 'PAUSED') && (
         <SimView
           session={simSession}
@@ -64,10 +63,4 @@ function AppContent() {
         onReturnToPicker={async () => { await simSession.endSession(); setPlaces(null); }} />}
     </>
   );
-}
-
-function checkApiKeys(): boolean {
-  const googleKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string;
-  const ionToken = import.meta.env.VITE_CESIUM_ION_ACCESS_TOKEN as string;
-  return Boolean(googleKey?.trim() && ionToken?.trim());
 }

@@ -16,6 +16,7 @@ import { BirdController } from './BirdController';
 import { createRecordingFrameSource } from '../world/RecordingFrameSource';
 import type { IWorldBackend } from '../world/backend/IWorldBackend';
 import { CesiumWorldBackend } from '../world/backend/CesiumWorldBackend';
+import type { ParsedFpvMap } from '../world/fpvmap/types';
 import { useStore } from "../store";
 import { meanWindInto, resolveWindConfig } from "../core/physics/WindConfig";
 import type { SavedLocation } from "../store/settingsSlice";
@@ -64,8 +65,15 @@ export class SimSession {
     });
   }
 
+  private isCesiumInitialized(): boolean {
+    return typeof this.cesiumManager.isInitialized === 'function'
+      ? this.cesiumManager.isInitialized()
+      : true;
+  }
+
   setDiagnosticsEnabled(enabled: boolean): void {
     if (enabled) {
+      if (!this.isCesiumInitialized()) return;
       this.renderDiagnostics ??= new RenderDiagnostics(
         this.cesiumManager.getViewer(), this.tileLoader,
         snapshot => useStore.getState().updateRenderDiagnostics(snapshot),
@@ -123,24 +131,12 @@ export class SimSession {
     this.isStarting = true;
     try {
       if (this.gameLoop) {
-        this.trafficSettingsCleanup?.();
-        this.trafficSettingsCleanup = null;
-        this.traffic?.pause();
-        this.pedestrians?.pause();
-        this.birds?.pause();
-        this.surfaceScheduler?.dispose(); this.surfaceScheduler = null;
-        await this.flightRecorder.stop('session_exit');
+        await this.teardownActiveRun(generation);
         if (generation !== this.sessionGeneration) return;
-        this.traffic?.dispose();
-        this.traffic = null;
-        this.pedestrians?.dispose();
-        this.pedestrians = null;
-        this.birds?.dispose();
-        this.birds = null;
-        this.gameLoop.stop();
-        this.gameLoop = null;
-        this.cesiumManager.teardownGlobeToggle();
-        useStore.getState().updateNavigation(null);
+      }
+
+      if (!this.isCesiumInitialized()) {
+        this.cesiumManager.init('cesium-container');
       }
 
       const attempts = location.random ? 3 : 1;
@@ -362,10 +358,98 @@ export class SimSession {
       () => this.tileLoader.hasRenderableTilesInView(),
     );
 
+    useStore.getState().setWorldMode('cesium');
     useStore.getState().setLocation({ lat: location.lat, lng: location.lon, name: location.name });
     useStore.getState().recordRecentPlace({ lat: location.lat, lng: location.lon, name: location.name });
     useStore.getState().setPhase("FLYING");
     return true;
+  }
+
+  private async teardownActiveRun(generation: number): Promise<void> {
+    this.trafficSettingsCleanup?.();
+    this.trafficSettingsCleanup = null;
+    this.traffic?.pause();
+    this.pedestrians?.pause();
+    this.birds?.pause();
+    this.surfaceScheduler?.dispose();
+    this.surfaceScheduler = null;
+    await this.flightRecorder.stop('session_exit');
+    if (generation !== this.sessionGeneration) return;
+    this.traffic?.dispose();
+    this.traffic = null;
+    this.pedestrians?.dispose();
+    this.pedestrians = null;
+    this.birds?.dispose();
+    this.birds = null;
+    this.gameLoop?.stop();
+    this.gameLoop = null;
+    this.activeBackend?.dispose();
+    this.activeBackend = null;
+    if (this.isCesiumInitialized()) {
+      this.cesiumManager.teardownGlobeToggle();
+    }
+    useStore.getState().updateNavigation(null);
+  }
+
+  async startFpvMapSession(parsed: ParsedFpvMap, spawnId?: string): Promise<void> {
+    if (this.disposed || this.isStarting || this.exitPromise) return;
+    const generation = ++this.sessionGeneration;
+    this.droneAudio.unlock();
+    this.setCacheOnlyPractice(false);
+    this.isStarting = true;
+    try {
+      if (this.gameLoop || this.activeBackend) {
+        await this.teardownActiveRun(generation);
+        if (generation !== this.sessionGeneration) return;
+      }
+
+      if (this.isCesiumInitialized()) {
+        this.cesiumManager.hideContainer();
+      }
+
+      const { FpvMapWorldBackend } = await import('../world/fpvmap/FpvMapWorldBackend');
+      if (generation !== this.sessionGeneration) return;
+
+      const backend = await FpvMapWorldBackend.create(parsed);
+      if (generation !== this.sessionGeneration) {
+        backend.dispose();
+        return;
+      }
+
+      const spawn = backend.getSpawnEnu(spawnId);
+      const store = useStore.getState();
+      this.activeBackend = backend;
+      this.spawnOrigin = {
+        longitude: 0,
+        latitude: 0,
+        terrainHeight: 0,
+        name: spawn.name,
+      };
+
+      this.timings.reset();
+      this.gameLoop = new GameLoop({
+        backend,
+        physicsConfig: { ...store.physicsConfig },
+        ratesConfig: store.rates,
+        initialPosition: spawn.position,
+        initialYawRad: spawn.yawRad,
+        audio: this.droneAudio,
+        timings: this.timings,
+      });
+      this.gameLoop.onCrash(() => {
+        useStore.getState().triggerCrashFlash();
+      });
+      this.gameLoop.start();
+
+      useStore.getState().setWorldMode('fpvmap');
+      useStore.getState().setLocation({ lat: 0, lng: 0, name: spawn.name });
+      useStore.getState().setPhase('FLYING');
+    } finally {
+      if (generation === this.sessionGeneration) {
+        if (!this.gameLoop) this.droneAudio.dispose();
+        this.isStarting = false;
+      }
+    }
   }
 
   private async resolveTerrainHeight(
@@ -469,14 +553,17 @@ export class SimSession {
   }
 
   async changeLocationFromPause(): Promise<void> {
-    const currentLocation = this.getCurrentLocationForPicker();
-    if (currentLocation) {
-      useStore.getState().setPickerInitialLocation(currentLocation);
+    if (this.activeBackend?.id !== 'fpvmap') {
+      const currentLocation = this.getCurrentLocationForPicker();
+      if (currentLocation) {
+        useStore.getState().setPickerInitialLocation(currentLocation);
+      }
     }
     await this.endSession();
   }
 
   private applyEnvironmentSettings(): void {
+    if (!this.isCesiumInitialized()) return;
     const settings = useStore.getState();
     const mean = meanWindInto(resolveWindConfig(settings.physicsConfig), { x: 0, y: 0, z: 0 });
     this.cesiumManager.setEnvironmentOptions(settings.realTimeOfDay, mean.x, mean.y);
@@ -488,7 +575,9 @@ export class SimSession {
     this.pedestrians?.pause();
     this.traffic?.pause();
     this.birds?.pause();
-    this.cesiumManager.setEnvironmentPaused(true);
+    if (this.activeBackend?.id !== 'fpvmap' && this.isCesiumInitialized()) {
+      this.cesiumManager.setEnvironmentPaused(true);
+    }
     this.flightRecorder.pause();
     const recording = useStore.getState().recording;
     if (recording.status === 'finalizing' && recording.stopReason === null) void this.flightRecorder.stop();
@@ -499,8 +588,10 @@ export class SimSession {
   resume(): void {
     if (this.exitPromise || this.disposed || this.isStarting || this.isRandomizing || !this.gameLoop) return;
     this.timings.reset();
-    this.applyEnvironmentSettings();
-    this.cesiumManager.setEnvironmentPaused(false);
+    if (this.activeBackend?.id !== 'fpvmap' && this.isCesiumInitialized()) {
+      this.applyEnvironmentSettings();
+      this.cesiumManager.setEnvironmentPaused(false);
+    }
     this.gameLoop?.applyStoreSettings();
     this.gameLoop?.start();
     this.traffic?.resume();
@@ -531,9 +622,13 @@ export class SimSession {
     this.gameLoop?.stop();
     this.droneAudio.dispose();
     this.gameLoop = null;
+    this.activeBackend?.dispose();
+    this.activeBackend = null;
     this.isStarting = false;
-    this.cesiumManager.teardownGlobeToggle();
-    this.cesiumManager.hideContainer();
+    if (this.isCesiumInitialized()) {
+      this.cesiumManager.teardownGlobeToggle();
+      this.cesiumManager.hideContainer();
+    }
     this.spawnOrigin = null;
     useStore.getState().updateNavigation(null);
     useStore.getState().resetSession();

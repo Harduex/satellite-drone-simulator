@@ -3,10 +3,12 @@ import { SettingsDialog } from '../Settings/SettingsDialog';
 import { DronePreview } from './DronePreview';
 import { FlightBrand } from '../FlightBrand';
 import { useStore } from '../../store';
+import type { WorldMode } from '../../store/sessionSlice';
 import controls from '../controls.module.css';
 import css from './PauseMenu.module.css';
 
 interface Props {
+  worldMode?: WorldMode;
   onResume: () => void;
   onOpenPlaces?: () => void;
   onSaveCurrentAsDefault: () => void;
@@ -20,8 +22,9 @@ interface Props {
 const COPY_FEEDBACK_MS = 1500;
 
 export function PauseMenu(
-  { onResume, onOpenPlaces, onSaveCurrentAsDefault, onCopyLocation, onExportTelemetry, onChangeLocation, onRestart, onRandomLocation }: Props,
+  { worldMode = 'cesium', onResume, onOpenPlaces, onSaveCurrentAsDefault, onCopyLocation, onExportTelemetry, onChangeLocation, onRestart, onRandomLocation }: Props,
 ) {
+  const isFpvMap = worldMode === 'fpvmap';
   const [settings, setSettings] = useState<'flight' | 'developer' | null>(null);
   const resumeButton = useRef<HTMLButtonElement>(null);
   const locationName = useStore(s => s.location?.name);
@@ -66,20 +69,22 @@ export function PauseMenu(
             <button ref={resumeButton} onClick={onResume} disabled={randomizing || randomError !== null} className={`${controls.primary} ${css.resumeButton}`}>Resume</button>
             {onRestart && <button onClick={onRestart} disabled={randomizing || randomError !== null} className={controls.secondary}>Restart from home</button>}
             <div className={css.actionSection}>
-              <p className={css.sectionLabel}>Location</p>
+              <p className={css.sectionLabel}>{isFpvMap ? 'Map' : 'Location'}</p>
               <div className={css.destinations}>
-                {onOpenPlaces && <button onClick={onOpenPlaces} disabled={randomizing} className={controls.secondary}>Places</button>}
-                <button onClick={onChangeLocation} disabled={randomizing} className={controls.secondary}>Change Location</button>
-                {onRandomLocation && <button onClick={handleRandomLocation} disabled={randomizing} className={controls.secondary}>{randomizing ? 'Loading...' : 'Random Location'}</button>}
+                {!isFpvMap && onOpenPlaces && <button onClick={onOpenPlaces} disabled={randomizing} className={controls.secondary}>Places</button>}
+                <button onClick={onChangeLocation} disabled={randomizing} className={controls.secondary}>{isFpvMap ? 'Change Map' : 'Change Location'}</button>
+                {!isFpvMap && onRandomLocation && <button onClick={handleRandomLocation} disabled={randomizing} className={controls.secondary}>{randomizing ? 'Loading...' : 'Random Location'}</button>}
               </div>
             </div>
             {randomError && <p role="alert" className={css.error}>{randomError}</p>}
-            <div className={css.locationTools}>
-              <button onClick={onSaveCurrentAsDefault} disabled={randomizing || randomError !== null} className={controls.quiet}>Save Current As Default</button>
-              <button onClick={handleCopy} disabled={randomizing || randomError !== null} className={controls.quiet}>
-                {copyState === 'copied' ? 'Copied!' : copyState === 'failed' ? 'Copy failed' : 'Copy Location'}
-              </button>
-            </div>
+            {!isFpvMap && (
+              <div className={css.locationTools}>
+                <button onClick={onSaveCurrentAsDefault} disabled={randomizing || randomError !== null} className={controls.quiet}>Save Current As Default</button>
+                <button onClick={handleCopy} disabled={randomizing || randomError !== null} className={controls.quiet}>
+                  {copyState === 'copied' ? 'Copied!' : copyState === 'failed' ? 'Copy failed' : 'Copy Location'}
+                </button>
+              </div>
+            )}
             <div className={css.menuBottom}>
               <button onClick={() => setSettings('flight')} className={controls.quiet}>Settings</button>
               <button onClick={() => setSettings('developer')} className={controls.quiet}>Developer tools</button>

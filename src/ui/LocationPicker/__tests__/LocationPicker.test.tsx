@@ -200,3 +200,54 @@ it('locates address when Enter key submits the search form', async () => {
   }
 });
 
+it('loads a .fpvmap file and launches offline even without Google Maps API key', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubEnv('VITE_GOOGLE_MAPS_API_KEY', '');
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const onFlyHere = vi.fn().mockResolvedValue(undefined);
+  const onFlyFpvMap = vi.fn().mockResolvedValue(undefined);
+
+  const mod = await import('../../../../scripts/build-sample-fpvmap.mjs');
+  const bytes: Uint8Array = mod.buildSampleFpvMap();
+  const file = new File([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], 'sample-courtyard.fpvmap');
+  Object.defineProperty(file, 'arrayBuffer', {
+    value: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  });
+
+  try {
+    await act(async () => root.render(<LocationPicker compact={false} onFlyHere={onFlyHere} onFlyFpvMap={onFlyFpvMap} />));
+    const loadBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Load Map'));
+    expect(loadBtn).toBeDefined();
+    expect(loadBtn!.disabled).toBe(false);
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).not.toBeNull();
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    await act(async () => {
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Sample Courtyard');
+    });
+    expect(container.textContent).toContain('CC0-1.0');
+
+    const spawnSelect = container.querySelector('select[aria-label="Spawn point"]') as HTMLSelectElement;
+    expect(spawnSelect).not.toBeNull();
+    expect(spawnSelect.options.length).toBe(2);
+
+    const flyBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Fly Here')!;
+    expect(flyBtn.disabled).toBe(false);
+    await act(async () => flyBtn.click());
+    expect(onFlyFpvMap).toHaveBeenCalledWith(
+      expect.objectContaining({ manifest: expect.objectContaining({ id: 'sample-courtyard' }) }),
+      'courtyard',
+    );
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
+});
+
