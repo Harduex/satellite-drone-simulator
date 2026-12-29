@@ -16,12 +16,17 @@ interface CandidateContact {
   planeRadius: number;
 }
 
-function cellKey3(ix: number, iy: number, iz: number): string {
-  return `${ix},${iy},${iz}`;
+// Pack signed grid coords into safe 53-bit JS integers (range +/- 65,535 cells per axis = +/- 262 km at 4m cell).
+const BIAS = 65536;
+const STRIDE_Y = 131072; // 2^17
+const STRIDE_Z = 17179869184; // 2^34
+
+function cellKey3(ix: number, iy: number, iz: number): number {
+  return (ix + BIAS) + (iy + BIAS) * STRIDE_Y + (iz + BIAS) * STRIDE_Z;
 }
 
-function cellKey2(ix: number, iy: number): string {
-  return `${ix},${iy}`;
+function cellKey2(ix: number, iy: number): number {
+  return (ix + BIAS) + (iy + BIAS) * STRIDE_Y;
 }
 
 /**
@@ -160,8 +165,8 @@ export class MeshCollider {
   private readonly verts: Float32Array;
   private readonly fallbackFloorZ: number;
   private readonly invCell: number;
-  private readonly grid3 = new Map<string, number[]>();
-  private readonly grid2 = new Map<string, number[]>();
+  private readonly grid3 = new Map<number, number[]>();
+  private readonly grid2 = new Map<number, number[]>();
   private readonly largeTriangles: number[] = [];
   private readonly visitedStamp: Uint32Array;
   private stamp = 0;
