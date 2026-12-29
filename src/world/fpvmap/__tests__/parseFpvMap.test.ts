@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import { deflateRawSync } from 'node:zlib';
+import { createStoreZip, parseFpvMap } from '../parseFpvMap';
+
+const encoder = new TextEncoder();
+
+function makeValidManifest(overrides: Record<string, unknown> = {}) {
+  return {
+    formatVersion: 1,
+    id: 'test-arena',
+    name: 'Test Arena',
+    coordinateSystem: 'y-up-meters',
+    spawns: [
+      { id: 'main', name: 'Main Plaza', position: [0, 3, 10] },
+    ],
+    assets: {
+      world: 'world.glb',
+    },
+    ...overrides,
+  };
+}
+
+function makeFakeGlb(): Uint8Array {
+  const bytes = new Uint8Array(20);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, 0x46546c67, true); // 'glTF'
+  view.setUint32(4, 2, true);
+  view.setUint32(8, 20, true);
+  return bytes;
+}
+
+function makeDeflatedZip(manifestJson: string, worldGlb: Uint8Array): Uint8Array {
+  const rawManifest = encoder.encode(manifestJson);
+  const compressedManifest = new Uint8Array(deflateRawSync(rawManifest));
+  const entries = [
+    { name: encoder.encode('manifest.json'), data: compressedManifest, uncompLen: rawManifest.length, method: 8 },
+    { name: encoder.encode('world.glb'), data: worldGlb, uncompLen: worldGlb.length, method: 0 },
+  ];
+
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const e of entries) {
+    const local = new Uint8Array(30 + e.name.length + e.data.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(8, e.method, true);
+    lv.setUint32(18, e.data.length, true);
+    lv.setUint32(22, e.uncompLen, true);
+    lv.setUint16(26, e.name.length, true);
+    local.set(e.name, 30);
+    local.set(e.data, 30 + e.name.length);
+    localParts.push(local);
+
+    const central = new Uint8Array(46 + e.name.length);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(10, e.method, true);
+    cv.setUint32(20, e.data.length, true);
+    cv.setUint32(24, e.uncompLen, true);
+    cv.setUint16(28, e.name.length, true);
+    cv.setUint32(42, offset, true);
+    central.set(e.name, 46);
+    centralParts.push(central);
+
+    offset += local.length;
+  }
+
+  const cdOffset = offset;
+  const cdSize = centralParts.reduce((s, p) => s + p.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, cdOffset, true);
+
+  const total = new Uint8Array(cdOffset + cdSize + eocd.length);
+  let pos = 0;
+  for (const p of [...localParts, ...centralParts, eocd]) {
+    total.set(p, pos);
+    pos += p.length;
+  }
+  return total;
+}
+
+describe('parseFpvMap', () => {
+  it('parses a valid STORE .fpvmap archive and applies defaults for optional fields', async () => {
+    const glb = makeFakeGlb();
+    const zip = createStoreZip([
+      { name: 'manifest.json', data: encoder.encode(JSON.stringify(makeValidManifest())) },
+      { name: 'world.glb', data: glb },
+    ]);
+
+    const parsed = await parseFpvMap(zip.buffer as ArrayBuffer, 'test.fpvmap');
+    expect(parsed.manifest.formatVersion).toBe(1);
+    expect(parsed.manifest.id).toBe('test-arena');
+    expect(parsed.manifest.name).toBe('Test Arena');
+    expect(parsed.manifest.spawns[0]!.headingDeg).toBe(0);
+    expect(parsed.manifest.description).toBe('');
+    expect(parsed.manifest.environment.skyColor).toMatch(/^#/);
+    expect(parsed.worldGlb.byteLength).toBe(glb.byteLength);
+    expect(parsed.collisionGlb).toBeNull();
+    expect(parsed.environmentHdr).toBeNull();
+  });
+
+  it('parses a ZIP with DEFLATE-compressed manifest.json', async () => {
+    const glb = makeFakeGlb();
+    const zip = makeDeflatedZip(JSON.stringify(makeValidManifest()), glb);
+    const parsed = await parseFpvMap(zip.buffer as ArrayBuffer);
+    expect(parsed.manifest.id).toBe('test-arena');
+    expect(parsed.worldGlb.byteLength).toBe(glb.byteLength);
+  });
+
+  it('rejects truncated or non-ZIP buffers', async () => {
+    await expect(parseFpvMap(new Uint8Array([1, 2, 3, 4]).buffer)).rejects.toThrow(/valid .fpvmap/i);
+  });
+
+  it('rejects missing manifest.json or unsupported formatVersion', async () => {
+    const noManifest = createStoreZip([{ name: 'world.glb', data: makeFakeGlb() }]);
+    await expect(parseFpvMap(noManifest.buffer as ArrayBuffer)).rejects.toThrow(/manifest\.json/i);
+
+    const badVer = createStoreZip([
+      { name: 'manifest.json', data: encoder.encode(JSON.stringify(makeValidManifest({ formatVersion: 2 }))) },
+      { name: 'world.glb', data: makeFakeGlb() },
+    ]);
+    await expect(parseFpvMap(badVer.buffer as ArrayBuffer)).rejects.toThrow(/formatVersion/i);
+  });
+
+  it('rejects path traversal and remote URLs in asset paths', async () => {
+    for (const badPath of ['../secret.glb', '/abs/world.glb', 'https://evil.test/world.glb', 'data:application/octet-stream,abc']) {
+      const zip = createStoreZip([
+        { name: 'manifest.json', data: encoder.encode(JSON.stringify(makeValidManifest({ assets: { world: badPath } }))) },
+        { name: 'world.glb', data: makeFakeGlb() },
+      ]);
+      await expect(parseFpvMap(zip.buffer as ArrayBuffer)).rejects.toThrow(/invalid asset path/i);
+    }
+  });
+
+  it('rejects empty spawns and archives exceeding maxBytes', async () => {
+    const emptySpawns = createStoreZip([
+      { name: 'manifest.json', data: encoder.encode(JSON.stringify(makeValidManifest({ spawns: [] }))) },
+      { name: 'world.glb', data: makeFakeGlb() },
+    ]);
+    await expect(parseFpvMap(emptySpawns.buffer as ArrayBuffer)).rejects.toThrow(/spawn/i);
+
+    const zip = createStoreZip([
+      { name: 'manifest.json', data: encoder.encode(JSON.stringify(makeValidManifest())) },
+      { name: 'world.glb', data: makeFakeGlb() },
+    ]);
+    await expect(parseFpvMap(zip.buffer as ArrayBuffer, 'big.fpvmap', { maxBytes: 10 })).rejects.toThrow(/exceeds maximum size/i);
+  });
+});
