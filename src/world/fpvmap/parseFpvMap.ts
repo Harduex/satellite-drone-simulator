@@ -1,10 +1,16 @@
 import type {
   FpvMapBounds,
+  FpvMapChunkMeta,
   FpvMapEnvironment,
   FpvMapManifest,
+  FpvMapPathSegment,
+  FpvMapRoadSegment,
   FpvMapSpawn,
+  FpvMapTree,
   ParsedFpvMap,
+  ParsedFpvMapChunk,
 } from './types';
+import type { RoadClass } from '../../traffic/TrafficTypes';
 
 export const MAX_FPVMAP_BYTES = 512 * 1024 * 1024;
 
@@ -339,6 +345,40 @@ function validateManifest(raw: unknown): FpvMapManifest {
   const environmentAsset = rawAssets.environment !== undefined && rawAssets.environment !== null
     ? assertSafeAssetPath(rawAssets.environment, 'assets.environment')
     : undefined;
+  const roads = rawAssets.roads !== undefined && rawAssets.roads !== null
+    ? assertSafeAssetPath(rawAssets.roads, 'assets.roads')
+    : undefined;
+  const paths = rawAssets.paths !== undefined && rawAssets.paths !== null
+    ? assertSafeAssetPath(rawAssets.paths, 'assets.paths')
+    : undefined;
+  const trees = rawAssets.trees !== undefined && rawAssets.trees !== null
+    ? assertSafeAssetPath(rawAssets.trees, 'assets.trees')
+    : undefined;
+
+  let chunks: FpvMapChunkMeta[] | undefined;
+  if (Array.isArray(rawAssets.chunks)) {
+    chunks = rawAssets.chunks.map((c, idx) => {
+      if (!c || typeof c !== 'object') {
+        throw new Error(`Invalid chunk entry at index ${idx}.`);
+      }
+      const ch = c as Record<string, unknown>;
+      const file = assertSafeAssetPath(ch.file, `assets.chunks[${idx}].file`);
+      const min = parseTuple3(ch.min);
+      const max = parseTuple3(ch.max);
+      if (!min || !max) {
+        throw new Error(`Chunk "${file}" has invalid min/max bounds.`);
+      }
+      const maxDistance = typeof ch.maxDistance === 'number' && Number.isFinite(ch.maxDistance) && ch.maxDistance > 0
+        ? ch.maxDistance
+        : undefined;
+      return { file, min, max, maxDistance };
+    });
+  }
+
+  const rawLife = (obj.life && typeof obj.life === 'object' ? obj.life : {}) as Record<string, unknown>;
+  const life = {
+    birds: typeof rawLife.birds === 'boolean' ? rawLife.birds : true,
+  };
 
   let bounds: FpvMapBounds | null = null;
   if (obj.bounds && typeof obj.bounds === 'object') {
@@ -378,8 +418,81 @@ function validateManifest(raw: unknown): FpvMapManifest {
     bounds,
     spawns,
     environment,
-    assets: { world, collision, environment: environmentAsset },
+    life,
+    assets: { world, collision, environment: environmentAsset, chunks, roads, paths, trees },
   };
+}
+
+const VALID_ROAD_CLASSES = new Set<RoadClass>([
+  'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor',
+]);
+
+function parseRoadSegments(raw: unknown): FpvMapRoadSegment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FpvMapRoadSegment[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (!Array.isArray(r.points) || r.points.length < 2) continue;
+    const pts: [number, number, number][] = [];
+    for (const p of r.points) {
+      const t = parseTuple3(p);
+      if (t) pts.push(t);
+    }
+    if (pts.length < 2) continue;
+    const rc = typeof r.roadClass === 'string' && VALID_ROAD_CLASSES.has(r.roadClass as RoadClass)
+      ? (r.roadClass as RoadClass)
+      : 'secondary';
+    const oneway: -1 | 0 | 1 = r.oneway === 1 ? 1 : r.oneway === -1 ? -1 : 0;
+    out.push({
+      id: typeof r.id === 'string' && r.id ? r.id : `road-${i}`,
+      points: pts,
+      roadClass: rc,
+      oneway,
+    });
+  }
+  return out;
+}
+
+function parsePathSegments(raw: unknown): FpvMapPathSegment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FpvMapPathSegment[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (!Array.isArray(r.points) || r.points.length < 2) continue;
+    const pts: [number, number, number][] = [];
+    for (const p of r.points) {
+      const t = parseTuple3(p);
+      if (t) pts.push(t);
+    }
+    if (pts.length < 2) continue;
+    out.push({
+      id: typeof r.id === 'string' && r.id ? r.id : `path-${i}`,
+      points: pts,
+    });
+  }
+  return out;
+}
+
+function parseTrees(raw: unknown): FpvMapTree[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FpvMapTree[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const t = item as Record<string, unknown>;
+    const x = Number(t.x), y = Number(t.y), z = Number(t.z);
+    const height = Number(t.height), radius = Number(t.radius);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+    if (!Number.isFinite(height) || height <= 0 || !Number.isFinite(radius) || radius <= 0) continue;
+    out.push({
+      x, y, z, height, radius,
+      kind: typeof t.kind === 'number' && Number.isFinite(t.kind) ? t.kind : 0,
+    });
+  }
+  return out;
 }
 
 export async function parseFpvMap(
@@ -434,11 +547,55 @@ export async function parseFpvMap(
     environmentHdr = await extractEntry(bytes, envEntry, maxBytes);
   }
 
+  const chunks: ParsedFpvMapChunk[] = [];
+  if (manifest.assets.chunks) {
+    for (const meta of manifest.assets.chunks) {
+      const entry = directory.get(meta.file);
+      if (!entry) {
+        throw new Error(`Archive is missing declared chunk asset "${meta.file}".`);
+      }
+      const glb = await extractEntry(bytes, entry, maxBytes);
+      assertGlbNoExternalUris(glb, meta.file);
+      chunks.push({ meta, glb });
+    }
+  }
+
+  let roads: FpvMapRoadSegment[] = [];
+  if (manifest.assets.roads) {
+    const entry = directory.get(manifest.assets.roads);
+    if (entry) {
+      const data = await extractEntry(bytes, entry, maxBytes);
+      roads = parseRoadSegments(JSON.parse(decoder.decode(data)));
+    }
+  }
+
+  let paths: FpvMapPathSegment[] = [];
+  if (manifest.assets.paths) {
+    const entry = directory.get(manifest.assets.paths);
+    if (entry) {
+      const data = await extractEntry(bytes, entry, maxBytes);
+      paths = parsePathSegments(JSON.parse(decoder.decode(data)));
+    }
+  }
+
+  let trees: FpvMapTree[] = [];
+  if (manifest.assets.trees) {
+    const entry = directory.get(manifest.assets.trees);
+    if (entry) {
+      const data = await extractEntry(bytes, entry, maxBytes);
+      trees = parseTrees(JSON.parse(decoder.decode(data)));
+    }
+  }
+
   return {
     manifest,
     worldGlb,
     collisionGlb,
     environmentHdr,
+    chunks,
+    roads,
+    paths,
+    trees,
     byteLength: buffer.byteLength,
     fileName,
   };

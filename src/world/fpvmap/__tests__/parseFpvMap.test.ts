@@ -214,4 +214,49 @@ describe('parseFpvMap', () => {
     const zip = makeDeflatedZip(bigJson, makeFakeGlb());
     await expect(parseFpvMap(zip.buffer as ArrayBuffer, 'bomb.fpvmap', { maxBytes: 4096 })).rejects.toThrow(/exceeds maximum size/i);
   });
+
+  it('parses optional chunks, roads, paths, trees, and life.birds cleanly and rejects bad chunk paths', async () => {
+    const manifest = makeValidManifest({
+      life: { birds: true },
+      assets: {
+        world: 'world.glb',
+        chunks: [
+          { file: 'chunks/city-0.glb', min: [-200, 0, -200], max: [200, 40, 200], maxDistance: 900 },
+        ],
+        roads: 'life/roads.json',
+        paths: 'life/paths.json',
+        trees: 'life/trees.json',
+      },
+    });
+    const zip = createStoreZip([
+      { name: 'manifest.json', data: encoder.encode(JSON.stringify(manifest)) },
+      { name: 'world.glb', data: makeFakeGlb() },
+      { name: 'chunks/city-0.glb', data: makeFakeGlb() },
+      { name: 'life/roads.json', data: encoder.encode(JSON.stringify([{ id: 'r1', points: [[0, 0, 0], [50, 0, 0]], roadClass: 'primary', oneway: 0 }])) },
+      { name: 'life/paths.json', data: encoder.encode(JSON.stringify([{ id: 'p1', points: [[5, 0, 5], [25, 0, 5]] }])) },
+      { name: 'life/trees.json', data: encoder.encode(JSON.stringify([{ x: 10, y: 0, z: -12, height: 9, radius: 3.5, kind: 1 }])) },
+    ]);
+
+    const parsed = await parseFpvMap(zip.buffer as ArrayBuffer);
+    expect(parsed.chunks.length).toBe(1);
+    expect(parsed.chunks[0]!.meta.maxDistance).toBe(900);
+    expect(parsed.roads.length).toBe(1);
+    expect(parsed.paths.length).toBe(1);
+    expect(parsed.trees.length).toBe(1);
+    expect(parsed.manifest.life.birds).toBe(true);
+
+    const badChunk = createStoreZip([
+      {
+        name: 'manifest.json',
+        data: encoder.encode(JSON.stringify(makeValidManifest({
+          assets: {
+            world: 'world.glb',
+            chunks: [{ file: '../evil.glb', min: [0, 0, 0], max: [1, 1, 1] }],
+          },
+        }))),
+      },
+      { name: 'world.glb', data: makeFakeGlb() },
+    ]);
+    await expect(parseFpvMap(badChunk.buffer as ArrayBuffer)).rejects.toThrow(/invalid asset path/i);
+  });
 });

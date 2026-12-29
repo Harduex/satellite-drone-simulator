@@ -10,6 +10,14 @@ import type { ParsedFpvMap } from './types';
 import { dronePoseToThreeCamera, headingDegToEnuYawRad, threeToEnuVec3 } from './enuThree';
 import { MeshCollider } from './MeshCollider';
 import { createFpvMapRecordingFrameSource } from './FpvMapRecordingSource';
+import { FpvMapLivingWorld } from './FpvMapLivingWorld';
+
+interface LoadedChunk {
+  group: THREE.Group;
+  center: THREE.Vector3;
+  radius: number;
+  maxDistance: number;
+}
 
 interface ThreeRendererLike {
   domElement: HTMLCanvasElement;
@@ -141,9 +149,13 @@ export class FpvMapWorldBackend implements IWorldBackend {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly collider: MeshCollider;
+  private readonly chunks: LoadedChunk[];
+  private readonly livingWorld: FpvMapLivingWorld;
   private readonly postRenderListeners = new Set<() => void>();
   private readonly envTextures: THREE.Texture[] = [];
   private rafId: number | null = null;
+  private lastLivingTs = 0;
+  private lastDronePosEnu: Vector3 = { x: 0, y: 0, z: 0 };
   private disposed = false;
   private readonly onResize: () => void;
 
@@ -156,6 +168,9 @@ export class FpvMapWorldBackend implements IWorldBackend {
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     collider: MeshCollider;
+    chunks: LoadedChunk[];
+    livingWorld: FpvMapLivingWorld;
+    initialSpawnEnu: Vector3;
     envTextures: THREE.Texture[];
   }) {
     this.parsed = params.parsed;
@@ -166,6 +181,9 @@ export class FpvMapWorldBackend implements IWorldBackend {
     this.scene = params.scene;
     this.camera = params.camera;
     this.collider = params.collider;
+    this.chunks = params.chunks;
+    this.livingWorld = params.livingWorld;
+    this.lastDronePosEnu = { ...params.initialSpawnEnu };
     this.envTextures = params.envTextures;
 
     this.onResize = () => {
@@ -192,6 +210,22 @@ export class FpvMapWorldBackend implements IWorldBackend {
       // Parse GLBs first so corrupt archives fail cleanly before mounting any DOM or GPU context.
       const worldRoot = await loadGlb(parsed.worldGlb);
       scene.add(worldRoot);
+
+      const loadedChunks: LoadedChunk[] = [];
+      for (const ch of parsed.chunks) {
+        const chunkRoot = await loadGlb(ch.glb);
+        scene.add(chunkRoot);
+        const minV = new THREE.Vector3(...ch.meta.min);
+        const maxV = new THREE.Vector3(...ch.meta.max);
+        const center = minV.clone().add(maxV).multiplyScalar(0.5);
+        const radius = minV.distanceTo(maxV) * 0.5;
+        loadedChunks.push({
+          group: chunkRoot,
+          center,
+          radius,
+          maxDistance: ch.meta.maxDistance ?? Infinity,
+        });
+      }
 
       let collisionRoot: THREE.Object3D = worldRoot;
       let disposeCollisionSeparately = false;
@@ -280,7 +314,14 @@ export class FpvMapWorldBackend implements IWorldBackend {
 
       const w = Math.max(1, container.clientWidth || window.innerWidth);
       const h = Math.max(1, container.clientHeight || window.innerHeight);
-      const camera = new THREE.PerspectiveCamera(75, w / h, 0.025, Math.max(2000, env.fogFar * 2));
+      const camera = new THREE.PerspectiveCamera(75, w / h, 0.025, Math.max(4000, env.fogFar * 3));
+
+      const firstSpawn = parsed.manifest.spawns[0]!;
+      const initialSpawnEnu = threeToEnuVec3(
+        { x: firstSpawn.position[0], y: firstSpawn.position[1], z: firstSpawn.position[2] },
+        { x: 0, y: 0, z: 0 },
+      );
+      const livingWorld = new FpvMapLivingWorld(scene, parsed, initialSpawnEnu);
 
       return new FpvMapWorldBackend({
         parsed,
@@ -291,6 +332,9 @@ export class FpvMapWorldBackend implements IWorldBackend {
         scene,
         camera,
         collider,
+        chunks: loadedChunks,
+        livingWorld,
+        initialSpawnEnu,
         envTextures,
       });
     } catch (err) {
@@ -323,10 +367,14 @@ export class FpvMapWorldBackend implements IWorldBackend {
 
   subscribeFrame(onFrame: (timestampMs: number) => void): () => void {
     let active = true;
+    this.lastLivingTs = performance.now();
     const step = (ts: number) => {
       if (!active || this.disposed) return;
       onFrame(ts);
       if (!active || this.disposed) return;
+      const dt = Math.max(0, Math.min(0.1, (ts - this.lastLivingTs) / 1000));
+      this.lastLivingTs = ts;
+      this.livingWorld.update(dt, this.lastDronePosEnu);
       this.renderer.render(this.scene, this.camera);
       for (const listener of this.postRenderListeners) {
         listener();
@@ -361,10 +409,14 @@ export class FpvMapWorldBackend implements IWorldBackend {
   }
 
   reset(): void {
-    // MeshCollider is stateless per frame; nothing to clear.
+    this.livingWorld.reset(this.lastDronePosEnu);
   }
 
   syncCamera(state: DroneState, fovDegrees: number, tiltDegrees: number): void {
+    this.lastDronePosEnu.x = state.position.x;
+    this.lastDronePosEnu.y = state.position.y;
+    this.lastDronePosEnu.z = state.position.z;
+
     const aspect = this.camera.aspect || 1;
     // Match FPVCamera's horizontal-FOV semantics cleanly on vertical PerspectiveCamera.fov
     const hFovRad = (fovDegrees * Math.PI) / 180;
@@ -374,6 +426,14 @@ export class FpvMapWorldBackend implements IWorldBackend {
       this.camera.updateProjectionMatrix();
     }
     dronePoseToThreeCamera(state, tiltDegrees, this.camera.position, this.camera.quaternion);
+
+    // Distance-cull spatial GLB chunks around the camera
+    for (let i = 0; i < this.chunks.length; i++) {
+      const ch = this.chunks[i]!;
+      if (!Number.isFinite(ch.maxDistance)) continue;
+      const dist = this.camera.position.distanceTo(ch.center) - ch.radius;
+      ch.group.visible = dist <= ch.maxDistance;
+    }
   }
 
   updateNavigation(_state: DroneState, _timestampMs: number): FlightNavigationSnapshot | null {
@@ -402,6 +462,7 @@ export class FpvMapWorldBackend implements IWorldBackend {
     }
     this.postRenderListeners.clear();
     window.removeEventListener('resize', this.onResize);
+    this.livingWorld.dispose();
     disposeObject3D(this.scene);
     for (const tex of this.envTextures) tex.dispose();
     this.envTextures.length = 0;

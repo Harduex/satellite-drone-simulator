@@ -1,0 +1,564 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { TrafficSimulation } from '../../traffic/TrafficSimulation';
+import { buildRoadGraph } from '../../traffic/RoadGraph';
+import { TRAFFIC, TRAFFIC_MODELS } from '../../traffic/TrafficConfig';
+import type { Point3, RoadSegment } from '../../traffic/TrafficTypes';
+import { PedestrianSimulation } from '../../pedestrians/PedestrianSimulation';
+import { PEDESTRIANS, PEDESTRIAN_MODELS } from '../../pedestrians/PedestrianConfig';
+import type { WalkingEdge, WalkingGraph } from '../../pedestrians/PedestrianTypes';
+import { BirdSimulation } from '../../birds/BirdSimulation';
+import { BIRDS_CONFIG, SPECIES_CONFIGS } from '../../birds/BirdConfig';
+import type { BirdSpecies } from '../../birds/BirdTypes';
+import { interpolatePose } from '../traffic/TrafficRenderer';
+import { useStore } from '../../store';
+import { enuToThreeVec3, threeToEnuVec3 } from './enuThree';
+import type { FpvMapPathSegment, FpvMapRoadSegment, FpvMapTree, ParsedFpvMap } from './types';
+
+const CAR_PALETTE = ['#b93832', '#235991', '#d4d7d9', '#393d42', '#e4d9bd', '#397158'];
+const SPORTS_PALETTE = ['#ffdb00', '#ff2020', '#1677ff'];
+const TREE_PALETTE = ['#3d6636', '#4a753d', '#2f542d', '#5d7c3a', '#6d7a36', '#8a7638'];
+
+interface LoadedModelTemplate {
+  scene: THREE.Group;
+  animations: THREE.AnimationClip[];
+}
+
+interface ActiveActor {
+  root: THREE.Object3D;
+  mixer?: THREE.AnimationMixer;
+  action?: THREE.AnimationAction;
+}
+
+export function buildEnuRoadSegments(roads: readonly FpvMapRoadSegment[]): RoadSegment[] {
+  const segments: RoadSegment[] = [];
+  for (const r of roads) {
+    if (r.points.length < 2) continue;
+    const pts: Point3[] = r.points.map(([x, y, z]) =>
+      threeToEnuVec3({ x, y, z }, { x: 0, y: 0, z: 0 }),
+    );
+    segments.push({
+      id: r.id,
+      points: pts,
+      roadClass: r.roadClass ?? 'secondary',
+      oneway: r.oneway ?? 0,
+      bridge: false,
+      layer: 0,
+    });
+  }
+  return segments;
+}
+
+export function buildEnuWalkingGraph(paths: readonly FpvMapPathSegment[]): WalkingGraph {
+  const edges = new Map<string, WalkingEdge>();
+  const nodes = new Map<string, Point3[]>();
+  const pointKey = (pt: Point3): string => {
+    const ix = Math.floor(pt.x);
+    const iy = Math.floor(pt.y);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (const other of nodes.get(`${ix + dx},${iy + dy}`) ?? []) {
+          if (Math.hypot(pt.x - other.x, pt.y - other.y) < 1.0) {
+            return `${other.x.toFixed(2)},${other.y.toFixed(2)}`;
+          }
+        }
+      }
+    }
+    const key = `${ix},${iy}`;
+    let cell = nodes.get(key);
+    if (!cell) { cell = []; nodes.set(key, cell); }
+    cell.push(pt);
+    return `${pt.x.toFixed(2)},${pt.y.toFixed(2)}`;
+  };
+
+  for (const path of paths) {
+    if (path.points.length < 2) continue;
+    const pts = path.points.map(([x, y, z]) =>
+      threeToEnuVec3({ x, y, z }, { x: 0, y: 0, z: 0 }),
+    );
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1]!;
+      const b = pts[i]!;
+      const length = Math.hypot(b.x - a.x, b.y - a.y);
+      if (length < 0.8) continue;
+      for (const dir of [1, -1] as const) {
+        const from = dir === 1 ? a : b;
+        const to = dir === 1 ? b : a;
+        const start = pointKey(from);
+        const end = pointKey(to);
+        const id = `${start}>${end}`;
+        if (edges.has(id) || edges.size >= PEDESTRIANS.edges * 4) continue;
+        edges.set(id, {
+          id,
+          start,
+          end,
+          length,
+          pathClass: 'footway',
+          bridge: false,
+          layer: 0,
+          points: [from, to],
+          outgoing: [],
+        });
+      }
+    }
+  }
+
+  const starts = new Map<string, WalkingEdge[]>();
+  for (const e of edges.values()) {
+    let list = starts.get(e.start);
+    if (!list) { list = []; starts.set(e.start, list); }
+    list.push(e);
+  }
+  for (const e of edges.values()) {
+    e.outgoing = (starts.get(e.end) ?? [])
+      .filter((next) => next.end !== e.start)
+      .map((next) => next.id);
+  }
+  return { edges };
+}
+
+export function createInstancedTreesGroup(trees: readonly FpvMapTree[]): THREE.Group | null {
+  if (trees.length === 0) return null;
+  const group = new THREE.Group();
+  group.name = 'FpvMapTrees';
+
+  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 1, 6);
+  trunkGeo.translate(0, 0.5, 0);
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: '#4c3a2b',
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+
+  const crownGeo = new THREE.IcosahedronGeometry(1, 1);
+  const crownMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    roughness: 0.88,
+    metalness: 0.0,
+  });
+
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
+  const crowns = new THREE.InstancedMesh(crownGeo, crownMat, trees.length);
+  trunks.frustumCulled = false;
+  crowns.frustumCulled = false;
+
+  const mat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const color = new THREE.Color();
+
+  for (let i = 0; i < trees.length; i++) {
+    const t = trees[i]!;
+    const trunkH = Math.max(1.2, t.height * 0.42);
+    const crownR = Math.max(1.0, t.radius);
+    const crownH = Math.max(1.4, t.height * 0.64);
+    const yaw = ((t.x * 13.7 + t.z * 7.3) % (Math.PI * 2));
+    quat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+
+    pos.set(t.x, t.y, t.z);
+    scale.set(Math.max(0.7, crownR * 0.32), trunkH, Math.max(0.7, crownR * 0.32));
+    mat.compose(pos, quat, scale);
+    trunks.setMatrixAt(i, mat);
+
+    pos.set(t.x, t.y + trunkH + crownH * 0.38, t.z);
+    scale.set(crownR, crownH * 0.58, crownR);
+    mat.compose(pos, quat, scale);
+    crowns.setMatrixAt(i, mat);
+
+    const paletteIdx = Math.abs(Math.floor((t.kind ?? 0) + i * 7)) % TREE_PALETTE.length;
+    color.set(TREE_PALETTE[paletteIdx]!);
+    crowns.setColorAt(i, color);
+  }
+
+  trunks.instanceMatrix.needsUpdate = true;
+  crowns.instanceMatrix.needsUpdate = true;
+  if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+
+  group.add(trunks, crowns);
+  return group;
+}
+
+function disposeGroup(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry) mesh.geometry.dispose();
+    const mat = mesh.material;
+    const mats = Array.isArray(mat) ? mat : mat ? [mat] : [];
+    for (const m of mats) {
+      for (const value of Object.values(m)) {
+        if (value && typeof value === 'object' && 'isTexture' in value && typeof (value as THREE.Texture).dispose === 'function') {
+          (value as THREE.Texture).dispose();
+        }
+      }
+      m.dispose();
+    }
+  });
+}
+
+function applyCarTint(root: THREE.Object3D, hex: string): void {
+  const tint = new THREE.Color(hex);
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    const swap = (m: THREE.Material) => {
+      const std = m as THREE.MeshStandardMaterial;
+      if (!std.color) return m;
+      // Match the simulator's magenta paint-mask convention (r > 0.9, b > 0.9, g < 0.05)
+      if (std.color.r > 0.9 && std.color.b > 0.9 && std.color.g < 0.05) {
+        const cloned = std.clone();
+        cloned.color.copy(tint);
+        return cloned;
+      }
+      return m;
+    };
+    mesh.material = Array.isArray(mesh.material)
+      ? mesh.material.map(swap)
+      : swap(mesh.material);
+  });
+}
+
+export class FpvMapLivingWorld {
+  private readonly root = new THREE.Group();
+  private readonly loader = new GLTFLoader();
+  private readonly trafficSim: TrafficSimulation | null = null;
+  private readonly pedSim: PedestrianSimulation | null = null;
+  private readonly birdSim: BirdSimulation | null = null;
+
+  private readonly carTemplates = new Map<number, LoadedModelTemplate>();
+  private readonly pedTemplates = new Map<number, LoadedModelTemplate>();
+  private readonly birdTemplates = new Map<BirdSpecies, LoadedModelTemplate>();
+  private readonly loadingPromises = new Set<string>();
+
+  private readonly carActors = new Map<number, ActiveActor>();
+  private readonly pedActors = new Map<number, ActiveActor>();
+  private readonly birdActors = new Map<number, ActiveActor>();
+
+  private readonly roadSegments: RoadSegment[] = [];
+  private lastRoadGraphCenter: Point3 = { x: Infinity, y: Infinity, z: 0 };
+  private trafficAcc = 0;
+  private pedAcc = 0;
+  private birdAcc = 0;
+  private roadTrafficEnabled: boolean;
+  private pedestriansEnabled: boolean;
+  private birdsEnabled: boolean;
+  private readonly unsubscribeStore: () => void;
+  private disposed = false;
+
+  private readonly scratchThree = new THREE.Vector3();
+
+  constructor(
+    private readonly scene: THREE.Scene,
+    parsed: ParsedFpvMap,
+    initialCenterEnu: Point3,
+  ) {
+    this.root.name = 'FpvMapLivingWorld';
+    this.scene.add(this.root);
+
+    const store = useStore.getState();
+    this.roadTrafficEnabled = store.roadTrafficEnabled;
+    this.pedestriansEnabled = store.pedestriansEnabled;
+    this.birdsEnabled = store.birdsEnabled && parsed.manifest.life.birds;
+
+    // 1. Instanced trees
+    const treesGroup = createInstancedTreesGroup(parsed.trees);
+    if (treesGroup) {
+      this.root.add(treesGroup);
+    }
+
+    // 2. Road traffic
+    if (parsed.roads.length > 0) {
+      this.roadSegments = buildEnuRoadSegments(parsed.roads);
+      this.trafficSim = new TrafficSimulation(42);
+      this.rebuildRoadGraph(initialCenterEnu);
+      this.trafficSim.reset(initialCenterEnu);
+      this.preloadCarTemplates();
+    }
+
+    // 3. Pedestrians
+    if (parsed.paths.length > 0) {
+      const walkGraph = buildEnuWalkingGraph(parsed.paths);
+      if (walkGraph.edges.size > 0) {
+        this.pedSim = new PedestrianSimulation();
+        this.pedSim.reset(initialCenterEnu);
+        this.pedSim.setGraph(walkGraph);
+        this.preloadPedTemplates();
+      }
+    }
+
+    // 4. Birds
+    if (parsed.manifest.life.birds) {
+      this.birdSim = new BirdSimulation();
+      this.birdSim.spawnFlocks(initialCenterEnu);
+      this.preloadBirdTemplates();
+    }
+
+    this.unsubscribeStore = useStore.subscribe((next, prev) => {
+      if (next.roadTrafficEnabled !== prev.roadTrafficEnabled) {
+        this.roadTrafficEnabled = next.roadTrafficEnabled;
+        if (!this.roadTrafficEnabled) this.clearActors(this.carActors);
+      }
+      if (next.pedestriansEnabled !== prev.pedestriansEnabled) {
+        this.pedestriansEnabled = next.pedestriansEnabled;
+        if (!this.pedestriansEnabled) this.clearActors(this.pedActors);
+      }
+      if (next.birdsEnabled !== prev.birdsEnabled) {
+        this.birdsEnabled = next.birdsEnabled && parsed.manifest.life.birds;
+        if (!this.birdsEnabled) this.clearActors(this.birdActors);
+      }
+    });
+  }
+
+  private rebuildRoadGraph(center: Point3): void {
+    if (!this.trafficSim || this.roadSegments.length === 0) return;
+    const graph = buildRoadGraph(this.roadSegments, center);
+    this.trafficSim.setGraph(graph);
+    this.lastRoadGraphCenter = { ...center };
+  }
+
+  private preloadCarTemplates(): void {
+    const base = import.meta.env.BASE_URL || '/';
+    TRAFFIC_MODELS.forEach((model, idx) => {
+      const key = `car:${idx}`;
+      if (this.loadingPromises.has(key)) return;
+      this.loadingPromises.add(key);
+      void this.loader.loadAsync(`${base}models/traffic/${model.name}.glb`).then((gltf) => {
+        if (this.disposed) { disposeGroup(gltf.scene); return; }
+        const wrapper = new THREE.Group();
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const nativeLen = Math.max(size.z, size.x, 0.1);
+        const scale = model.length / nativeLen;
+        gltf.scene.scale.setScalar(scale);
+        const scaledBox = new THREE.Box3().setFromObject(gltf.scene);
+        gltf.scene.position.y -= scaledBox.min.y;
+        wrapper.add(gltf.scene);
+        this.carTemplates.set(idx, { scene: wrapper, animations: gltf.animations });
+      }).catch(() => {});
+    });
+  }
+
+  private preloadPedTemplates(): void {
+    const base = import.meta.env.BASE_URL || '/';
+    PEDESTRIAN_MODELS.forEach((asset, idx) => {
+      const key = `ped:${idx}`;
+      if (this.loadingPromises.has(key)) return;
+      this.loadingPromises.add(key);
+      void this.loader.loadAsync(`${base}models/pedestrians/${asset.name}.glb`).then((gltf) => {
+        if (this.disposed) { disposeGroup(gltf.scene); return; }
+        const scale = asset.height / asset.nativeHeight;
+        gltf.scene.scale.setScalar(scale);
+        this.pedTemplates.set(idx, { scene: gltf.scene, animations: gltf.animations });
+      }).catch(() => {});
+    });
+  }
+
+  private preloadBirdTemplates(): void {
+    const base = import.meta.env.BASE_URL || '/';
+    (Object.keys(SPECIES_CONFIGS) as BirdSpecies[]).forEach((species) => {
+      const cfg = SPECIES_CONFIGS[species];
+      const key = `bird:${species}`;
+      if (this.loadingPromises.has(key)) return;
+      this.loadingPromises.add(key);
+      void this.loader.loadAsync(`${base}models/birds/${cfg.modelName}.glb`).then((gltf) => {
+        if (this.disposed) { disposeGroup(gltf.scene); return; }
+        gltf.scene.scale.setScalar(cfg.scale);
+        this.birdTemplates.set(species, { scene: gltf.scene, animations: gltf.animations });
+      }).catch(() => {});
+    });
+  }
+
+  private clearActors(map: Map<number, ActiveActor>): void {
+    for (const actor of map.values()) {
+      actor.mixer?.stopAllAction();
+      this.root.remove(actor.root);
+    }
+    map.clear();
+  }
+
+  reset(centerEnu: Point3): void {
+    this.clearActors(this.carActors);
+    this.clearActors(this.pedActors);
+    this.clearActors(this.birdActors);
+    if (this.trafficSim) {
+      this.rebuildRoadGraph(centerEnu);
+      this.trafficSim.reset(centerEnu);
+    }
+    if (this.pedSim) {
+      this.pedSim.reset(centerEnu);
+    }
+    if (this.birdSim) {
+      this.birdSim.spawnFlocks(centerEnu);
+    }
+  }
+
+  update(wallDt: number, dronePosEnu: Point3): void {
+    if (this.disposed) return;
+    const dt = Math.min(0.1, Math.max(0, wallDt));
+    if (dt <= 0) return;
+
+    // 1. Traffic
+    if (this.trafficSim && this.roadTrafficEnabled) {
+      if (Math.hypot(dronePosEnu.x - this.lastRoadGraphCenter.x, dronePosEnu.y - this.lastRoadGraphCenter.y) > TRAFFIC.refreshDistance) {
+        this.rebuildRoadGraph(dronePosEnu);
+      }
+      this.trafficSim.setCenter(dronePosEnu);
+      this.trafficAcc += dt;
+      while (this.trafficAcc >= TRAFFIC.step) {
+        this.trafficSim.step(TRAFFIC.step);
+        this.trafficAcc -= TRAFFIC.step;
+      }
+      const alpha = this.trafficAcc / TRAFFIC.step;
+      const frames = this.trafficSim.getFrames();
+      const activeIds = new Set<number>();
+      for (const f of frames) {
+        activeIds.add(f.id);
+        let actor = this.carActors.get(f.id);
+        if (!actor) {
+          const tpl = this.carTemplates.get(f.modelIndex) ?? this.carTemplates.values().next().value;
+          if (!tpl) continue;
+          const clone = tpl.scene.clone(true);
+          const modelCfg = TRAFFIC_MODELS[f.modelIndex] ?? TRAFFIC_MODELS[0];
+          const palette = modelCfg.paint === 'sports' ? SPORTS_PALETTE : CAR_PALETTE;
+          applyCarTint(clone, palette[f.colorIndex % palette.length]!);
+          this.root.add(clone);
+          actor = { root: clone };
+          this.carActors.set(f.id, actor);
+        }
+        const pose = interpolatePose(f.previous, f.current, alpha);
+        enuToThreeVec3(pose.position, this.scratchThree);
+        actor.root.position.set(this.scratchThree.x, this.scratchThree.y + 0.04, this.scratchThree.z);
+        actor.root.rotation.set(0, Math.PI - pose.heading, 0);
+      }
+      for (const [id, actor] of this.carActors) {
+        if (!activeIds.has(id)) {
+          this.root.remove(actor.root);
+          this.carActors.delete(id);
+        }
+      }
+    }
+
+    // 2. Pedestrians
+    if (this.pedSim && this.pedestriansEnabled) {
+      this.pedSim.setCenter(dronePosEnu);
+      this.pedAcc += dt;
+      while (this.pedAcc >= PEDESTRIANS.step) {
+        this.pedSim.step(PEDESTRIANS.step);
+        this.pedAcc -= PEDESTRIANS.step;
+      }
+      const alpha = this.pedAcc / PEDESTRIANS.step;
+      const frames = this.pedSim.getFrames();
+      const activeIds = new Set<number>();
+      for (const f of frames) {
+        activeIds.add(f.id);
+        let actor = this.pedActors.get(f.id);
+        if (!actor) {
+          const tpl = this.pedTemplates.get(f.modelIndex) ?? this.pedTemplates.values().next().value;
+          if (!tpl) continue;
+          const clone = cloneSkinned(tpl.scene);
+          this.root.add(clone);
+          let mixer: THREE.AnimationMixer | undefined;
+          let action: THREE.AnimationAction | undefined;
+          const walkClip = tpl.animations.find((c) => /walk/i.test(c.name)) ?? tpl.animations[0];
+          if (walkClip) {
+            mixer = new THREE.AnimationMixer(clone);
+            action = mixer.clipAction(walkClip);
+            action.play();
+            mixer.setTime((f.id * 0.23) % Math.max(0.1, walkClip.duration));
+          }
+          actor = { root: clone, mixer, action };
+          this.pedActors.set(f.id, actor);
+        }
+        const pose = interpolatePose(f.previous, f.current, alpha);
+        enuToThreeVec3(pose.position, this.scratchThree);
+        actor.root.position.set(this.scratchThree.x, this.scratchThree.y + 0.02, this.scratchThree.z);
+        actor.root.rotation.set(0, Math.PI - pose.heading, 0);
+        actor.mixer?.update(dt * Math.max(0.6, f.speed * 0.85));
+      }
+      for (const [id, actor] of this.pedActors) {
+        if (!activeIds.has(id)) {
+          actor.mixer?.stopAllAction();
+          this.root.remove(actor.root);
+          this.pedActors.delete(id);
+        }
+      }
+    }
+
+    // 3. Birds
+    if (this.birdSim && this.birdsEnabled) {
+      this.birdAcc += dt;
+      while (this.birdAcc >= BIRDS_CONFIG.updateDt) {
+        this.birdSim.step(BIRDS_CONFIG.updateDt, dronePosEnu);
+        this.birdSim.maintainPopulation(dronePosEnu, () => false);
+        this.birdAcc -= BIRDS_CONFIG.updateDt;
+      }
+      const alpha = this.birdAcc / BIRDS_CONFIG.updateDt;
+      const frames = this.birdSim.getFrames();
+      const activeIds = new Set<number>();
+      for (const f of frames) {
+        activeIds.add(f.id);
+        let actor = this.birdActors.get(f.id);
+        if (!actor) {
+          const tpl = this.birdTemplates.get(f.species);
+          if (!tpl) continue;
+          const clone = cloneSkinned(tpl.scene);
+          this.root.add(clone);
+          let mixer: THREE.AnimationMixer | undefined;
+          let action: THREE.AnimationAction | undefined;
+          const clip = tpl.animations[0];
+          if (clip) {
+            mixer = new THREE.AnimationMixer(clone);
+            action = mixer.clipAction(clip);
+            action.play();
+            mixer.setTime((f.id * 0.17) % Math.max(0.1, clip.duration));
+          }
+          actor = { root: clone, mixer, action };
+          this.birdActors.set(f.id, actor);
+        }
+        const prev = f.previous;
+        const curr = f.current;
+        const px = prev.position.x + (curr.position.x - prev.position.x) * alpha;
+        const py = prev.position.y + (curr.position.y - prev.position.y) * alpha;
+        const pz = prev.position.z + (curr.position.z - prev.position.z) * alpha;
+        enuToThreeVec3({ x: px, y: py, z: pz }, this.scratchThree);
+        actor.root.position.copy(this.scratchThree);
+        let dh = (curr.heading - prev.heading) % (Math.PI * 2);
+        if (dh > Math.PI) dh -= Math.PI * 2;
+        if (dh < -Math.PI) dh += Math.PI * 2;
+        const heading = prev.heading + dh * alpha;
+        const pitch = prev.pitch + (curr.pitch - prev.pitch) * alpha;
+        const roll = prev.roll + (curr.roll - prev.roll) * alpha;
+        actor.root.rotation.set(pitch, Math.PI - heading, -roll, 'YXZ');
+        if (f.flapping) {
+          actor.mixer?.update(dt * 1.4);
+        }
+      }
+      for (const [id, actor] of this.birdActors) {
+        if (!activeIds.has(id)) {
+          actor.mixer?.stopAllAction();
+          this.root.remove(actor.root);
+          this.birdActors.delete(id);
+        }
+      }
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.unsubscribeStore();
+    this.clearActors(this.carActors);
+    this.clearActors(this.pedActors);
+    this.clearActors(this.birdActors);
+    for (const tpl of this.carTemplates.values()) disposeGroup(tpl.scene);
+    for (const tpl of this.pedTemplates.values()) disposeGroup(tpl.scene);
+    for (const tpl of this.birdTemplates.values()) disposeGroup(tpl.scene);
+    this.carTemplates.clear();
+    this.pedTemplates.clear();
+    this.birdTemplates.clear();
+    disposeGroup(this.root);
+    this.scene.remove(this.root);
+  }
+}
