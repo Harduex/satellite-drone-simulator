@@ -1,0 +1,384 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import type { DroneState, Vector3 } from '../../core/physics/types';
+import type { FlightNavigationSnapshot } from '../../core/navigation/types';
+import type { RecordingFrameSource } from '../RecordingFrameSource';
+import type { ContactFrame, IWorldBackend } from '../backend/IWorldBackend';
+import type { ParsedFpvMap } from './types';
+import { dronePoseToThreeCamera, headingDegToEnuYawRad, threeToEnuVec3 } from './enuThree';
+import { MeshCollider } from './MeshCollider';
+import { createFpvMapRecordingFrameSource } from './FpvMapRecordingSource';
+
+interface ThreeRendererLike {
+  domElement: HTMLCanvasElement;
+  toneMapping: THREE.ToneMapping;
+  toneMappingExposure: number;
+  outputColorSpace: THREE.ColorSpace;
+  setPixelRatio(value: number): void;
+  setSize(width: number, height: number, updateStyle?: boolean): void;
+  render(scene: THREE.Scene, camera: THREE.Camera): void;
+  dispose(): void;
+}
+
+async function createBestRenderer(): Promise<{ renderer: ThreeRendererLike; isWebGPU: boolean }> {
+  if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
+    try {
+      const webgpuMod = await import('three/webgpu');
+      const WebGPURendererCtor = (webgpuMod as unknown as {
+        WebGPURenderer?: new (opts: { antialias?: boolean }) => ThreeRendererLike & { init: () => Promise<void> };
+      }).WebGPURenderer;
+      if (WebGPURendererCtor) {
+        const gpuRenderer = new WebGPURendererCtor({ antialias: true });
+        await gpuRenderer.init();
+        return { renderer: gpuRenderer, isWebGPU: true };
+      }
+    } catch {
+      // Fall back cleanly to WebGL2 below.
+    }
+  }
+
+  const glRenderer = new THREE.WebGLRenderer({
+    antialias: true,
+    powerPreference: 'high-performance',
+  });
+  return { renderer: glRenderer, isWebGPU: false };
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(bytes);
+  return copy;
+}
+
+async function loadGlb(bytes: Uint8Array): Promise<THREE.Group> {
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  const gltf = await loader.parseAsync(toArrayBuffer(bytes), '');
+  return gltf.scene;
+}
+
+function extractTrianglesEnu(root: THREE.Object3D): { triangles: Float32Array; minZ: number } {
+  root.updateMatrixWorld(true);
+  const coords: number[] = [];
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  const vc = new THREE.Vector3();
+  const ea: Vector3 = { x: 0, y: 0, z: 0 };
+  const eb: Vector3 = { x: 0, y: 0, z: 0 };
+  const ec: Vector3 = { x: 0, y: 0, z: 0 };
+  let minZ = Infinity;
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const pos = mesh.geometry.getAttribute('position');
+    if (!pos) return;
+    const index = mesh.geometry.getIndex();
+    const matrix = mesh.matrixWorld;
+
+    const pushTri = (i0: number, i1: number, i2: number) => {
+      va.fromBufferAttribute(pos, i0).applyMatrix4(matrix);
+      vb.fromBufferAttribute(pos, i1).applyMatrix4(matrix);
+      vc.fromBufferAttribute(pos, i2).applyMatrix4(matrix);
+      threeToEnuVec3(va, ea);
+      threeToEnuVec3(vb, eb);
+      threeToEnuVec3(vc, ec);
+      coords.push(ea.x, ea.y, ea.z, eb.x, eb.y, eb.z, ec.x, ec.y, ec.z);
+      if (ea.z < minZ) minZ = ea.z;
+      if (eb.z < minZ) minZ = eb.z;
+      if (ec.z < minZ) minZ = ec.z;
+    };
+
+    if (index) {
+      for (let i = 0; i + 2 < index.count; i += 3) {
+        pushTri(index.getX(i), index.getX(i + 1), index.getX(i + 2));
+      }
+    } else {
+      for (let i = 0; i + 2 < pos.count; i += 3) {
+        pushTri(i, i + 1, i + 2);
+      }
+    }
+  });
+
+  return {
+    triangles: new Float32Array(coords),
+    minZ: Number.isFinite(minZ) ? minZ : 0,
+  };
+}
+
+function disposeObject3D(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry) mesh.geometry.dispose();
+    const mat = mesh.material;
+    const mats = Array.isArray(mat) ? mat : mat ? [mat] : [];
+    for (const m of mats) {
+      for (const value of Object.values(m)) {
+        if (value && typeof value === 'object' && 'isTexture' in value && typeof (value as THREE.Texture).dispose === 'function') {
+          (value as THREE.Texture).dispose();
+        }
+      }
+      m.dispose();
+    }
+  });
+}
+
+export class FpvMapWorldBackend implements IWorldBackend {
+  readonly id = 'fpvmap' as const;
+  readonly parsed: ParsedFpvMap;
+  readonly isWebGPU: boolean;
+
+  private readonly container: HTMLElement;
+  private readonly ownedContainer: boolean;
+  private readonly renderer: ThreeRendererLike;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly collider: MeshCollider;
+  private readonly postRenderListeners = new Set<() => void>();
+  private readonly envTextures: THREE.Texture[] = [];
+  private rafId: number | null = null;
+  private disposed = false;
+  private readonly onResize: () => void;
+
+  private constructor(params: {
+    parsed: ParsedFpvMap;
+    container: HTMLElement;
+    ownedContainer: boolean;
+    renderer: ThreeRendererLike;
+    isWebGPU: boolean;
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    collider: MeshCollider;
+    envTextures: THREE.Texture[];
+  }) {
+    this.parsed = params.parsed;
+    this.container = params.container;
+    this.ownedContainer = params.ownedContainer;
+    this.renderer = params.renderer;
+    this.isWebGPU = params.isWebGPU;
+    this.scene = params.scene;
+    this.camera = params.camera;
+    this.collider = params.collider;
+    this.envTextures = params.envTextures;
+
+    this.onResize = () => {
+      if (this.disposed) return;
+      const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h, false);
+    };
+    window.addEventListener('resize', this.onResize);
+    this.onResize();
+  }
+
+  static async create(parsed: ParsedFpvMap, hostContainer?: HTMLElement): Promise<FpvMapWorldBackend> {
+    let container = hostContainer;
+    let ownedContainer = false;
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'fpvmap-container';
+      Object.assign(container.style, {
+        position: 'fixed',
+        inset: '0',
+        width: '100%',
+        height: '100%',
+        zIndex: '0',
+        overflow: 'hidden',
+        background: parsed.manifest.environment.skyColor,
+      });
+      document.body.appendChild(container);
+      ownedContainer = true;
+    }
+
+    const { renderer, isWebGPU } = await createBestRenderer();
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    Object.assign(renderer.domElement.style, {
+      width: '100%',
+      height: '100%',
+      display: 'block',
+    });
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const env = parsed.manifest.environment;
+    scene.background = new THREE.Color(env.skyColor);
+    scene.fog = new THREE.Fog(env.horizonColor, env.fogNear, env.fogFar);
+
+    const hemi = new THREE.HemisphereLight(env.skyColor, env.groundColor, env.ambientIntensity);
+    scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(env.sunColor, env.sunIntensity);
+    const [sx, sy, sz] = env.sunDirection;
+    sun.position.set(sx * 200, sy * 200, sz * 200);
+    scene.add(sun);
+
+    const envTextures: THREE.Texture[] = [];
+    if (parsed.environmentHdr) {
+      try {
+        const rgbeLoader = new RGBELoader();
+        const hdrTex = rgbeLoader.parse(toArrayBuffer(parsed.environmentHdr));
+        if (hdrTex) {
+          const dataTex = new THREE.DataTexture(
+            hdrTex.data,
+            hdrTex.width,
+            hdrTex.height,
+            THREE.RGBAFormat,
+            hdrTex.type,
+          );
+          dataTex.mapping = THREE.EquirectangularReflectionMapping;
+          dataTex.needsUpdate = true;
+          scene.environment = dataTex;
+          scene.background = dataTex;
+          envTextures.push(dataTex);
+        }
+      } catch (e) {
+        console.warn('Optional .fpvmap HDR environment failed to load:', e);
+      }
+    }
+
+    const worldRoot = await loadGlb(parsed.worldGlb);
+    scene.add(worldRoot);
+
+    let collisionRoot: THREE.Object3D = worldRoot;
+    let disposeCollisionSeparately = false;
+    if (parsed.collisionGlb) {
+      collisionRoot = await loadGlb(parsed.collisionGlb);
+      disposeCollisionSeparately = true;
+    }
+
+    const { triangles, minZ } = extractTrianglesEnu(collisionRoot);
+    if (disposeCollisionSeparately) {
+      disposeObject3D(collisionRoot);
+    }
+
+    const fallbackFloorZ = parsed.manifest.bounds ? parsed.manifest.bounds.min[1] : minZ;
+    const collider = new MeshCollider(triangles, fallbackFloorZ);
+
+    const w = Math.max(1, container.clientWidth || window.innerWidth);
+    const h = Math.max(1, container.clientHeight || window.innerHeight);
+    const camera = new THREE.PerspectiveCamera(75, w / h, 0.1, Math.max(2000, env.fogFar * 2));
+
+    return new FpvMapWorldBackend({
+      parsed,
+      container,
+      ownedContainer,
+      renderer,
+      isWebGPU,
+      scene,
+      camera,
+      collider,
+      envTextures,
+    });
+  }
+
+  getSpawnEnu(spawnId?: string): { position: Vector3; yawRad: number; name: string } {
+    const spawns = this.parsed.manifest.spawns;
+    const spawn = (spawnId ? spawns.find((s) => s.id === spawnId) : null) ?? spawns[0]!;
+    const position = threeToEnuVec3(
+      { x: spawn.position[0], y: spawn.position[1], z: spawn.position[2] },
+      { x: 0, y: 0, z: 0 },
+    );
+    const yawRad = headingDegToEnuYawRad(spawn.headingDeg);
+    const label = spawns.length > 1
+      ? `${this.parsed.manifest.name} — ${spawn.name}`
+      : this.parsed.manifest.name;
+    return { position, yawRad, name: label };
+  }
+
+  subscribeFrame(onFrame: (timestampMs: number) => void): () => void {
+    let active = true;
+    const step = (ts: number) => {
+      if (!active || this.disposed) return;
+      onFrame(ts);
+      this.renderer.render(this.scene, this.camera);
+      for (const listener of this.postRenderListeners) {
+        listener();
+      }
+      this.rafId = requestAnimationFrame(step);
+    };
+    this.rafId = requestAnimationFrame(step);
+    return () => {
+      active = false;
+      if (this.rafId !== null) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+    };
+  }
+
+  prepareContacts(
+    state: DroneState,
+    contactRadius: number,
+    wallDt: number,
+    _nowSec: number,
+  ): ContactFrame {
+    return this.collider.prepareContacts(state, contactRadius, wallDt);
+  }
+
+  getFallbackGroundHeight(): number {
+    return this.collider.getFallbackGroundHeight();
+  }
+
+  findClearPosition(candidate: Vector3, contactRadius: number, out: Vector3): boolean {
+    return this.collider.findClearPosition(candidate, contactRadius, out);
+  }
+
+  reset(): void {
+    // MeshCollider is stateless per frame; nothing to clear.
+  }
+
+  syncCamera(state: DroneState, fovDegrees: number, tiltDegrees: number): void {
+    const aspect = this.camera.aspect || 1;
+    // Match FPVCamera's horizontal-FOV semantics cleanly on vertical PerspectiveCamera.fov
+    const hFovRad = (fovDegrees * Math.PI) / 180;
+    const vFovDeg = (2 * Math.atan(Math.tan(hFovRad / 2) / Math.max(aspect, 0.25)) * 180) / Math.PI;
+    if (Math.abs(this.camera.fov - vFovDeg) > 0.05) {
+      this.camera.fov = vFovDeg;
+      this.camera.updateProjectionMatrix();
+    }
+    dronePoseToThreeCamera(state, tiltDegrees, this.camera.position, this.camera.quaternion);
+  }
+
+  updateNavigation(_state: DroneState, _timestampMs: number): FlightNavigationSnapshot | null {
+    return null;
+  }
+
+  async createRecordingFrameSource(): Promise<RecordingFrameSource> {
+    const { attribution, author, license, name } = this.parsed.manifest;
+    const label = attribution || [name, author, license].filter(Boolean).join(' · ');
+    return createFpvMapRecordingFrameSource(
+      this.renderer.domElement,
+      (cb) => {
+        this.postRenderListeners.add(cb);
+        return () => this.postRenderListeners.delete(cb);
+      },
+      label || undefined,
+    );
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.postRenderListeners.clear();
+    window.removeEventListener('resize', this.onResize);
+    disposeObject3D(this.scene);
+    for (const tex of this.envTextures) tex.dispose();
+    this.envTextures.length = 0;
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+    if (this.ownedContainer) {
+      this.container.remove();
+    }
+  }
+}
