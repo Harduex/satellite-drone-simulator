@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "calibrate": "node scripts/calibrate-physics.mjs"
+    "calibrate": "node scripts/calibrate-physics.mjs",
+    "build:sample-map": "node scripts/build-sample-fpvmap.mjs"
   },
   "dependencies": {
     "@googlemaps/js-api-loader": "^2.0.2",
