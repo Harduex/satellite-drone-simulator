@@ -60,6 +60,40 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy;
 }
 
+function sanitizeGlbTextures(root: THREE.Object3D, maxDim = 4096): void {
+  const seen = new Set<THREE.Texture>();
+  const clampTex = (tex: THREE.Texture | null | undefined) => {
+    if (!tex || seen.has(tex)) return;
+    seen.add(tex);
+    const img = tex.image as { width?: number; height?: number } | undefined;
+    if (!img || typeof img.width !== 'number' || typeof img.height !== 'number') return;
+    if (img.width <= maxDim && img.height <= maxDim) return;
+    const scale = Math.min(maxDim / img.width, maxDim / img.height);
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+    tex.image = canvas;
+    tex.needsUpdate = true;
+  };
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      for (const value of Object.values(m)) {
+        if (value && typeof value === 'object' && 'isTexture' in value) {
+          clampTex(value as THREE.Texture);
+        }
+      }
+    }
+  });
+}
+
 async function loadGlb(bytes: Uint8Array): Promise<THREE.Group> {
   const manager = new THREE.LoadingManager();
   manager.setURLModifier((url) => {
@@ -69,6 +103,7 @@ async function loadGlb(bytes: Uint8Array): Promise<THREE.Group> {
   const loader = new GLTFLoader(manager);
   loader.setMeshoptDecoder(MeshoptDecoder);
   const gltf = await loader.parseAsync(toArrayBuffer(bytes), '');
+  sanitizeGlbTextures(gltf.scene);
   return gltf.scene;
 }
 
@@ -374,7 +409,11 @@ export class FpvMapWorldBackend implements IWorldBackend {
       if (!active || this.disposed) return;
       const dt = Math.max(0, Math.min(0.1, (ts - this.lastLivingTs) / 1000));
       this.lastLivingTs = ts;
-      this.livingWorld.update(dt, this.lastDronePosEnu);
+      try {
+        this.livingWorld.update(dt, this.lastDronePosEnu);
+      } catch (err) {
+        console.warn('Living world update failed:', err);
+      }
       this.renderer.render(this.scene, this.camera);
       for (const listener of this.postRenderListeners) {
         listener();
