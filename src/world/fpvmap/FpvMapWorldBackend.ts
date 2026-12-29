@@ -344,6 +344,52 @@ export class FpvMapWorldBackend implements IWorldBackend {
         }
       }
 
+      // Provide a subtle procedural sky-to-ground equirectangular IBL so metallic & glass materials
+      // reflect warm sky light instead of black when no custom environment.hdr is bundled.
+      if (!scene.environment) {
+        const iw = 64, ih = 32;
+        const data = new Uint8Array(iw * ih * 4);
+        const skyC = new THREE.Color(env.skyColor);
+        const horC = new THREE.Color(env.horizonColor);
+        const gndC = new THREE.Color(env.groundColor);
+        const sunC = new THREE.Color(env.sunColor);
+        const sunV = new THREE.Vector3(...env.sunDirection).normalize();
+        const dir = new THREE.Vector3();
+        const tmp = new THREE.Color();
+        for (let y = 0; y < ih; y++) {
+          const v = (y + 0.5) / ih;
+          const phi = v * Math.PI; // 0 = zenith (+Y), PI = nadir (-Y)
+          const sinP = Math.sin(phi), cosP = Math.cos(phi);
+          for (let x = 0; x < iw; x++) {
+            const theta = ((x + 0.5) / iw) * Math.PI * 2;
+            dir.set(sinP * Math.cos(theta), cosP, sinP * Math.sin(theta));
+            if (cosP >= 0) {
+              tmp.copy(horC).lerp(skyC, Math.pow(cosP, 0.55));
+            } else {
+              tmp.copy(horC).lerp(gndC, Math.min(1, Math.pow(-cosP, 0.45)));
+            }
+            const sunDot = Math.max(0, dir.dot(sunV));
+            if (sunDot > 0.85) {
+              const s = Math.pow((sunDot - 0.85) / 0.15, 3);
+              tmp.lerp(sunC, Math.min(1, s * 0.9));
+            }
+            const idx = (y * iw + x) * 4;
+            data[idx] = Math.min(255, Math.round(tmp.r * 255));
+            data[idx + 1] = Math.min(255, Math.round(tmp.g * 255));
+            data[idx + 2] = Math.min(255, Math.round(tmp.b * 255));
+            data[idx + 3] = 255;
+          }
+        }
+        const skyEnv = new THREE.DataTexture(data, iw, ih, THREE.RGBAFormat);
+        skyEnv.mapping = THREE.EquirectangularReflectionMapping;
+        skyEnv.colorSpace = THREE.SRGBColorSpace;
+        skyEnv.minFilter = THREE.LinearFilter;
+        skyEnv.magFilter = THREE.LinearFilter;
+        skyEnv.needsUpdate = true;
+        scene.environment = skyEnv;
+        envTextures.push(skyEnv);
+      }
+
       const fallbackFloorZ = parsed.manifest.bounds ? parsed.manifest.bounds.min[1] : minZ;
       const collider = new MeshCollider(triangles, fallbackFloorZ);
 
