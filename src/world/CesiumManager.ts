@@ -72,7 +72,10 @@ export class CesiumManager {
     this.viewer.useBrowserRecommendedResolution = true;
     const updateRenderResolution = () => {
       const displayDensity = window.devicePixelRatio || 1;
-      this.viewer!.resolutionScale = Math.min(1.5, Math.max(1, displayDensity));
+      const targetScale = Math.min(1.5, Math.max(1, displayDensity));
+      if (this.viewer!.resolutionScale !== targetScale) {
+        this.viewer!.resolutionScale = targetScale;
+      }
     };
     updateRenderResolution();
     this.renderResolutionCleanup = this.viewer.scene.preUpdate.addEventListener(

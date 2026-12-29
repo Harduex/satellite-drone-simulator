@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Cesium from 'cesium';
-import { TileLoader } from '../TileLoader';
+import { TileLoader, createTileColorGradingShader } from '../TileLoader';
 
 const tileServer = 'tile.googleapis.com:443';
 const originalLimit = Cesium.RequestScheduler.requestsByServer[tileServer];
@@ -77,5 +77,17 @@ describe('cache-only practice', () => {
     loader.setCacheOnlyPractice(false);
     expect(tileset.cacheBytes).toBe(1536);
     expect(Object.hasOwn(Cesium.RequestScheduler.requestsByServer, tileServer)).toBe(false);
+  });
+});
+
+describe('tile color grading shader', () => {
+  it('omits camera-dependent eye-space normal AO and includes exposure-scaled aerial haze', () => {
+    const shader = createTileColorGradingShader();
+    expect(shader.fragmentShaderText).not.toContain('normalEC');
+    expect(shader.fragmentShaderText).toContain('u_hazeStrength');
+    expect(shader.fragmentShaderText).toContain('u_environmentExposure');
+    expect(shader.uniforms.u_hazeStart!.value).toBeGreaterThan(0);
+    expect(shader.uniforms.u_hazeEnd!.value).toBeGreaterThan(shader.uniforms.u_hazeStart!.value as number);
+    shader.destroy();
   });
 });

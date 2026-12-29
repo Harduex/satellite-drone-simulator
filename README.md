@@ -36,14 +36,17 @@ VITE_CESIUM_ION_ACCESS_TOKEN=your_token_here
 
 ### Google Maps Platform
 
-1. Go to [console.cloud.google.com](https://console.cloud.google.com)
-2. Enable these APIs:
-   - Maps JavaScript API
-   - Places API
-   - Elevation API
-3. Create an API key and add it to `.env`
+1. Go to [console.cloud.google.com](https://console.cloud.google.com) and link a **Billing** account to the project (Google Maps Platform requires active billing even within the free monthly tier).
+2. Enable all four APIs under **APIs & Services → Library**:
+   - **Maps JavaScript API**
+   - **Places API** *(the search box uses `google.maps.places.Autocomplete`, which requires the legacy **Places API**, not only **Places API (New)**; raw `lat, lng` coordinate entry works without Places)*
+   - **Geocoding API** *(used when clicking **Locate** or pressing Enter on an address)*
+   - **Elevation API**
+3. Create an API key under **APIs & Services → Credentials** and add it to `.env`.
+   - If you restrict the key by **Websites (HTTP referrers)**, add `http://localhost:5173/*` and `http://127.0.0.1:5173/*`.
+   - If you restrict the key by **API**, allow all four APIs above.
 
-The Google key is used for the location picker, flight minimap, Places search, and Elevation.
+The Google key is used for the location picker, flight minimap, Places/Geocoding search, and Elevation.
 Google Map Tiles API is not required.
 
 ### Cesium ion

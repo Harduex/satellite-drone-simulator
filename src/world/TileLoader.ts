@@ -195,16 +195,19 @@ export class TileLoader {
   }
 }
 
-/** Color-grading shader for Google 3D Tiles — fixes washed-out/flat appearance. */
-function createTileColorGradingShader(): Cesium.CustomShader {
+/** Color-grading & aerial-perspective shader for Google 3D Tiles. */
+export function createTileColorGradingShader(): Cesium.CustomShader {
   return new Cesium.CustomShader({
     mode: Cesium.CustomShaderMode.MODIFY_MATERIAL,
     uniforms: {
       u_environmentExposure: { type: Cesium.UniformType.FLOAT, value: 1 },
-      u_saturation: { type: Cesium.UniformType.FLOAT, value: 1.2 },
-      u_contrast: { type: Cesium.UniformType.FLOAT, value: 1.08 },
-      u_aoStrength: { type: Cesium.UniformType.FLOAT, value: 0.4 },
-      u_warmShift: { type: Cesium.UniformType.FLOAT, value: 0.03 },
+      u_saturation: { type: Cesium.UniformType.FLOAT, value: 1.16 },
+      u_contrast: { type: Cesium.UniformType.FLOAT, value: 1.06 },
+      u_warmShift: { type: Cesium.UniformType.FLOAT, value: 0.025 },
+      u_hazeStart: { type: Cesium.UniformType.FLOAT, value: 420.0 },
+      u_hazeEnd: { type: Cesium.UniformType.FLOAT, value: 2600.0 },
+      u_hazeStrength: { type: Cesium.UniformType.FLOAT, value: 0.34 },
+      u_hazeColor: { type: Cesium.UniformType.VEC3, value: new Cesium.Cartesian3(0.68, 0.78, 0.9) },
     },
     fragmentShaderText: `
       void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
@@ -215,15 +218,22 @@ function createTileColorGradingShader(): Cesium.CustomShader {
         // Contrast boost (pivot at mid-gray)
         material.diffuse = mix(vec3(0.5), material.diffuse, u_contrast);
 
-        // Warm color shift (subtle)
+        // Warm daylight shift
         material.diffuse *= vec3(1.0 + u_warmShift, 1.0, 1.0 - u_warmShift);
 
-        // Fake hemisphere AO from surface normal
-        float ao = 0.5 + 0.5 * dot(fsInput.attributes.normalEC, vec3(0.0, 0.0, 1.0));
-        ao = pow(ao, u_aoStrength);
-        material.occlusion *= ao;
+        // Soft highlight roll-off so sunlit roofs keep detail instead of clipping
+        vec3 over = max(vec3(0.0), material.diffuse - vec3(0.85));
+        material.diffuse = material.diffuse / (vec3(1.0) + over * 0.4);
+
+        // Exposure scaling for daylight / twilight / night
         material.diffuse *= u_environmentExposure;
         material.emissive *= u_environmentExposure;
+
+        // Subtle aerial-perspective distance haze softens distant LOD transitions
+        float camDist = length(fsInput.attributes.positionEC);
+        float hazeFactor = smoothstep(u_hazeStart, u_hazeEnd, camDist) * u_hazeStrength;
+        vec3 hazeTarget = u_hazeColor * u_environmentExposure;
+        material.diffuse = mix(material.diffuse, hazeTarget, hazeFactor);
       }
     `,
   });
