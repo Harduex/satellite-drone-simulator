@@ -166,9 +166,9 @@ describe("GameLoop wall-clock integration", () => {
     let polls = 0;
     const radio: Gamepad = {
       id: "BETAFPV LiteRadio", index: 0, connected: true, mapping: "",
-      axes: [0, 1, 0, 0], buttons: [], timestamp: 0,
+      axes: [0, 1, 0, 0], buttons: [], timestamp: 0, hapticActuators: [],
       vibrationActuator: {
-        playEffect: async () => "complete", reset: async () => "complete",
+        playEffect: async () => "complete", reset: async () => "complete", pulse: async () => true,
       },
     };
     Object.defineProperty(navigator, "getGamepads", {

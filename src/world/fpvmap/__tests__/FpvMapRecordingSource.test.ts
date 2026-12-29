@@ -25,6 +25,7 @@ describe('createFpvMapRecordingFrameSource', () => {
     sourceCanvas.height = 720;
 
     let postRenderCb: (() => void) | null = null;
+    const triggerPostRender = () => { postRenderCb?.(); };
     const unsubscribe = vi.fn(() => { postRenderCb = null; });
     const subscribePostRender = (cb: () => void) => {
       postRenderCb = cb;
@@ -36,7 +37,7 @@ describe('createFpvMapRecordingFrameSource', () => {
     expect(source.canvas.height).toBe(720);
     expect(source.error).toBeNull();
 
-    postRenderCb?.();
+    triggerPostRender();
     expect(ctx.drawImage).toHaveBeenCalled();
     expect(ctx.fillText).toHaveBeenCalledWith(
       'Sample Courtyard · CC0-1.0',
@@ -56,12 +57,13 @@ describe('createFpvMapRecordingFrameSource', () => {
     sourceCanvas.height = 360;
 
     let postRenderCb: (() => void) | null = null;
+    const triggerPostRender = () => { postRenderCb?.(); };
     const source = createFpvMapRecordingFrameSource(sourceCanvas, (cb) => {
       postRenderCb = cb;
       return () => { postRenderCb = null; };
     });
 
-    postRenderCb?.();
+    triggerPostRender();
     expect(ctx.drawImage).toHaveBeenCalled();
     expect(ctx.fillText).not.toHaveBeenCalled();
 

@@ -15,7 +15,7 @@ interface ThreeRendererLike {
   domElement: HTMLCanvasElement;
   toneMapping: THREE.ToneMapping;
   toneMappingExposure: number;
-  outputColorSpace: THREE.ColorSpace;
+  outputColorSpace: string;
   setPixelRatio(value: number): void;
   setSize(width: number, height: number, updateStyle?: boolean): void;
   render(scene: THREE.Scene, camera: THREE.Camera): void;
