@@ -166,4 +166,52 @@ describe('parseFpvMap', () => {
     expect(view.getUint32(0, true)).toBe(0x46546c67); // 'glTF'
     expect(parsed.worldGlb.byteLength).toBeGreaterThan(256);
   });
+
+  it('rejects GLB assets containing external URIs in images or buffers', async () => {
+    const gltfJson = JSON.stringify({
+      asset: { version: '2.0' },
+      images: [{ uri: 'https://evil.test/texture.png' }],
+    });
+    const jsonBytes = encoder.encode(gltfJson);
+    const pad = (4 - (jsonBytes.byteLength % 4)) % 4;
+    const chunkLen = jsonBytes.byteLength + pad;
+    const glb = new Uint8Array(12 + 8 + chunkLen);
+    const view = new DataView(glb.buffer);
+    view.setUint32(0, 0x46546c67, true);
+    view.setUint32(4, 2, true);
+    view.setUint32(8, glb.byteLength, true);
+    view.setUint32(12, chunkLen, true);
+    view.setUint32(16, 0x4e4f534a, true);
+    glb.set(jsonBytes, 20);
+    for (let i = 0; i < pad; i++) glb[20 + jsonBytes.byteLength + i] = 0x20;
+
+    const zip = createStoreZip([
+      { name: 'manifest.json', data: encoder.encode(JSON.stringify(makeValidManifest())) },
+      { name: 'world.glb', data: glb },
+    ]);
+    await expect(parseFpvMap(zip.buffer as ArrayBuffer)).rejects.toThrow(/external URI/i);
+  });
+
+  it('preserves default environment numbers when manifest supplies null or empty string', async () => {
+    const zip = createStoreZip([
+      {
+        name: 'manifest.json',
+        data: encoder.encode(JSON.stringify(makeValidManifest({
+          environment: { sunIntensity: null, fogFar: '', ambientIntensity: false },
+        }))),
+      },
+      { name: 'world.glb', data: makeFakeGlb() },
+    ]);
+    const parsed = await parseFpvMap(zip.buffer as ArrayBuffer);
+    expect(parsed.manifest.environment.sunIntensity).toBeGreaterThan(0);
+    expect(parsed.manifest.environment.fogFar).toBeGreaterThan(0);
+    expect(parsed.manifest.environment.ambientIntensity).toBeGreaterThan(0);
+  });
+
+  it('rejects inflated DEFLATE payloads exceeding maxBytes', async () => {
+    // 50 KB of zeroes compresses to < 100 bytes
+    const bigJson = JSON.stringify(makeValidManifest({ description: 'a'.repeat(50_000) }));
+    const zip = makeDeflatedZip(bigJson, makeFakeGlb());
+    await expect(parseFpvMap(zip.buffer as ArrayBuffer, 'bomb.fpvmap', { maxBytes: 4096 })).rejects.toThrow(/exceeds maximum size/i);
+  });
 });

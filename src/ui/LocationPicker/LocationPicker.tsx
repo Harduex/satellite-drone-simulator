@@ -211,7 +211,7 @@ export function LocationPicker({ onFlyHere, onFlyFpvMap, onOpenPlaces, compact =
     <div
       className={compact ? `${minimapCss.panel} ${collapsed ? minimapCss.collapsed : ''}` : css.root}
       onDragOver={!compact ? (e) => { e.preventDefault(); if (!dragActive) setDragActive(true); } : undefined}
-      onDragLeave={!compact ? (e) => { if (e.currentTarget === e.target) setDragActive(false); } : undefined}
+      onDragLeave={!compact ? (e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragActive(false); } : undefined}
       onDrop={!compact ? (e) => {
         e.preventDefault();
         setDragActive(false);

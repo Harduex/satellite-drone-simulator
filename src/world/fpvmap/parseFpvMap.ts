@@ -123,8 +123,11 @@ function readZipDirectory(bytes: Uint8Array): Map<string, ZipEntryRecord> {
   let eocdOffset = -1;
   for (let pos = bytes.byteLength - 22; pos >= minEocd; pos--) {
     if (view.getUint32(pos, true) === 0x06054b50) {
-      eocdOffset = pos;
-      break;
+      const commentLen = view.getUint16(pos + 20, true);
+      if (pos + 22 + commentLen === bytes.byteLength) {
+        eocdOffset = pos;
+        break;
+      }
     }
   }
   if (eocdOffset < 0) {
@@ -150,6 +153,9 @@ function readZipDirectory(bytes: Uint8Array): Map<string, ZipEntryRecord> {
     const nameLen = view.getUint16(pos + 28, true);
     const extraLen = view.getUint16(pos + 30, true);
     const commentLen = view.getUint16(pos + 32, true);
+    if (pos + 46 + nameLen + extraLen + commentLen > cdOffset + cdSize) {
+      throw new Error('File is not a valid .fpvmap archive (entry exceeds directory bounds).');
+    }
     const localHeaderOffset = view.getUint32(pos + 42, true);
     const name = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen)).replace(/\\/g, '/');
     entries.set(name, { name, method, compressedSize, uncompressedSize, localHeaderOffset });
@@ -158,20 +164,48 @@ function readZipDirectory(bytes: Uint8Array): Map<string, ZipEntryRecord> {
   return entries;
 }
 
-async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
+async function inflateRaw(compressed: Uint8Array, maxBytes: number): Promise<Uint8Array> {
   if (typeof DecompressionStream !== 'undefined') {
     const stream = new DecompressionStream('deflate-raw');
     const writer = stream.writable.getWriter();
     const copy = new Uint8Array(compressed.byteLength);
     copy.set(compressed);
-    void writer.write(copy).then(() => writer.close());
-    const buf = await new Response(stream.readable).arrayBuffer();
-    return new Uint8Array(buf);
+    const writePromise = writer.write(copy).then(() => writer.close()).catch(() => {});
+
+    const reader = stream.readable.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new Error(`Archive exceeds maximum size (${Math.round(maxBytes / (1024 * 1024))} MiB).`);
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      await writePromise;
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    return out;
   }
   throw new Error('Compressed ZIP entries require DecompressionStream support.');
 }
 
-async function extractEntry(bytes: Uint8Array, record: ZipEntryRecord): Promise<Uint8Array> {
+async function extractEntry(bytes: Uint8Array, record: ZipEntryRecord, maxBytes: number): Promise<Uint8Array> {
+  if (record.uncompressedSize > maxBytes) {
+    throw new Error(`Archive exceeds maximum size (${Math.round(maxBytes / (1024 * 1024))} MiB).`);
+  }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const pos = record.localHeaderOffset;
   if (pos + 30 > bytes.byteLength || view.getUint32(pos, true) !== 0x04034b50) {
@@ -189,9 +223,36 @@ async function extractEntry(bytes: Uint8Array, record: ZipEntryRecord): Promise<
     return slice;
   }
   if (record.method === 8) {
-    return inflateRaw(slice);
+    return inflateRaw(slice, maxBytes);
   }
   throw new Error(`Unsupported ZIP compression method ${record.method} for "${record.name}".`);
+}
+
+function assertGlbNoExternalUris(glb: Uint8Array, label: string): void {
+  if (glb.byteLength < 20) return;
+  const view = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
+  if (view.getUint32(0, true) !== 0x46546c67) return;
+  const chunkLen = view.getUint32(12, true);
+  const chunkType = view.getUint32(16, true);
+  if (chunkType !== 0x4e4f534a || 20 + chunkLen > glb.byteLength) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decoder.decode(glb.subarray(20, 20 + chunkLen)));
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== 'object') return;
+  const doc = parsed as { buffers?: Array<{ uri?: unknown }>; images?: Array<{ uri?: unknown }> };
+  for (const list of [doc.buffers, doc.images]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && typeof item.uri === 'string' && item.uri.trim().length > 0) {
+        if (!item.uri.startsWith('data:')) {
+          throw new Error(`GLB asset "${label}" contains forbidden external URI "${item.uri}".`);
+        }
+      }
+    }
+  }
 }
 
 function assertSafeAssetPath(path: unknown, fieldName: string): string {
@@ -240,6 +301,7 @@ function validateManifest(raw: unknown): FpvMapManifest {
   if (!Array.isArray(obj.spawns) || obj.spawns.length === 0) {
     throw new Error('manifest.json must define at least one valid spawn point.');
   }
+  const seenSpawnIds = new Set<string>();
   const spawns: FpvMapSpawn[] = obj.spawns.map((item, idx) => {
     if (!item || typeof item !== 'object') {
       throw new Error(`Invalid spawn entry at index ${idx}.`);
@@ -249,12 +311,17 @@ function validateManifest(raw: unknown): FpvMapManifest {
     if (!pos) {
       throw new Error(`Spawn "${String(s.id ?? idx)}" has invalid position coordinates.`);
     }
-    const heading = s.headingDeg === undefined ? 0 : Number(s.headingDeg);
+    const heading = s.headingDeg === undefined ? 0 : (typeof s.headingDeg === 'number' ? s.headingDeg : NaN);
     if (!Number.isFinite(heading)) {
       throw new Error(`Spawn "${String(s.id ?? idx)}" has invalid headingDeg.`);
     }
+    let id = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `spawn-${idx + 1}`;
+    if (seenSpawnIds.has(id)) {
+      id = `${id}-${idx + 1}`;
+    }
+    seenSpawnIds.add(id);
     return {
-      id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `spawn-${idx + 1}`,
+      id,
       name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : `Spawn ${idx + 1}`,
       position: pos,
       headingDeg: heading,
@@ -285,16 +352,18 @@ function validateManifest(raw: unknown): FpvMapManifest {
     ? obj.environment
     : {}) as Record<string, unknown>;
   const sunDir = parseTuple3(rawEnv.sunDirection) ?? DEFAULT_ENVIRONMENT.sunDirection;
+  const finiteNum = (val: unknown, fallback: number): number =>
+    typeof val === 'number' && Number.isFinite(val) ? val : fallback;
   const environment: FpvMapEnvironment = {
     skyColor: typeof rawEnv.skyColor === 'string' ? rawEnv.skyColor : DEFAULT_ENVIRONMENT.skyColor,
     horizonColor: typeof rawEnv.horizonColor === 'string' ? rawEnv.horizonColor : DEFAULT_ENVIRONMENT.horizonColor,
     groundColor: typeof rawEnv.groundColor === 'string' ? rawEnv.groundColor : DEFAULT_ENVIRONMENT.groundColor,
     sunDirection: sunDir,
     sunColor: typeof rawEnv.sunColor === 'string' ? rawEnv.sunColor : DEFAULT_ENVIRONMENT.sunColor,
-    sunIntensity: Number.isFinite(Number(rawEnv.sunIntensity)) ? Number(rawEnv.sunIntensity) : DEFAULT_ENVIRONMENT.sunIntensity,
-    ambientIntensity: Number.isFinite(Number(rawEnv.ambientIntensity)) ? Number(rawEnv.ambientIntensity) : DEFAULT_ENVIRONMENT.ambientIntensity,
-    fogNear: Number.isFinite(Number(rawEnv.fogNear)) ? Number(rawEnv.fogNear) : DEFAULT_ENVIRONMENT.fogNear,
-    fogFar: Number.isFinite(Number(rawEnv.fogFar)) ? Number(rawEnv.fogFar) : DEFAULT_ENVIRONMENT.fogFar,
+    sunIntensity: finiteNum(rawEnv.sunIntensity, DEFAULT_ENVIRONMENT.sunIntensity),
+    ambientIntensity: finiteNum(rawEnv.ambientIntensity, DEFAULT_ENVIRONMENT.ambientIntensity),
+    fogNear: finiteNum(rawEnv.fogNear, DEFAULT_ENVIRONMENT.fogNear),
+    fogFar: finiteNum(rawEnv.fogFar, DEFAULT_ENVIRONMENT.fogFar),
   };
 
   return {
@@ -330,7 +399,7 @@ export async function parseFpvMap(
   if (!manifestEntry) {
     throw new Error('Archive is missing required manifest.json.');
   }
-  const manifestBytes = await extractEntry(bytes, manifestEntry);
+  const manifestBytes = await extractEntry(bytes, manifestEntry, maxBytes);
   let manifestJson: unknown;
   try {
     manifestJson = JSON.parse(decoder.decode(manifestBytes));
@@ -343,7 +412,8 @@ export async function parseFpvMap(
   if (!worldEntry || worldEntry.uncompressedSize === 0) {
     throw new Error(`Archive is missing required world asset "${manifest.assets.world}".`);
   }
-  const worldGlb = await extractEntry(bytes, worldEntry);
+  const worldGlb = await extractEntry(bytes, worldEntry, maxBytes);
+  assertGlbNoExternalUris(worldGlb, manifest.assets.world);
 
   let collisionGlb: Uint8Array | null = null;
   if (manifest.assets.collision) {
@@ -351,7 +421,8 @@ export async function parseFpvMap(
     if (!colEntry) {
       throw new Error(`Archive is missing declared collision asset "${manifest.assets.collision}".`);
     }
-    collisionGlb = await extractEntry(bytes, colEntry);
+    collisionGlb = await extractEntry(bytes, colEntry, maxBytes);
+    assertGlbNoExternalUris(collisionGlb, manifest.assets.collision);
   }
 
   let environmentHdr: Uint8Array | null = null;
@@ -360,7 +431,7 @@ export async function parseFpvMap(
     if (!envEntry) {
       throw new Error(`Archive is missing declared environment asset "${manifest.assets.environment}".`);
     }
-    environmentHdr = await extractEntry(bytes, envEntry);
+    environmentHdr = await extractEntry(bytes, envEntry, maxBytes);
   }
 
   return {

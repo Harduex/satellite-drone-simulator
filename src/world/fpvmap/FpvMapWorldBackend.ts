@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { DroneState, Vector3 } from '../../core/physics/types';
 import type { FlightNavigationSnapshot } from '../../core/navigation/types';
@@ -53,7 +53,12 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 async function loadGlb(bytes: Uint8Array): Promise<THREE.Group> {
-  const loader = new GLTFLoader();
+  const manager = new THREE.LoadingManager();
+  manager.setURLModifier((url) => {
+    if (url.startsWith('blob:') || url.startsWith('data:')) return url;
+    throw new Error(`Blocked external URL inside .fpvmap GLB: ${url}`);
+  });
+  const loader = new GLTFLoader(manager);
   loader.setMeshoptDecoder(MeshoptDecoder);
   const gltf = await loader.parseAsync(toArrayBuffer(bytes), '');
   return gltf.scene;
@@ -170,6 +175,7 @@ export class FpvMapWorldBackend implements IWorldBackend {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h, false);
+      this.renderer.render(this.scene, this.camera);
     };
     window.addEventListener('resize', this.onResize);
     this.onResize();
@@ -178,104 +184,127 @@ export class FpvMapWorldBackend implements IWorldBackend {
   static async create(parsed: ParsedFpvMap, hostContainer?: HTMLElement): Promise<FpvMapWorldBackend> {
     let container = hostContainer;
     let ownedContainer = false;
-    if (!container) {
-      container = document.createElement('div');
-      container.id = 'fpvmap-container';
-      Object.assign(container.style, {
-        position: 'fixed',
-        inset: '0',
+    let renderer: ThreeRendererLike | null = null;
+    const scene = new THREE.Scene();
+    const envTextures: THREE.Texture[] = [];
+
+    try {
+      // Parse GLBs first so corrupt archives fail cleanly before mounting any DOM or GPU context.
+      const worldRoot = await loadGlb(parsed.worldGlb);
+      scene.add(worldRoot);
+
+      let collisionRoot: THREE.Object3D = worldRoot;
+      let disposeCollisionSeparately = false;
+      if (parsed.collisionGlb) {
+        collisionRoot = await loadGlb(parsed.collisionGlb);
+        disposeCollisionSeparately = true;
+      }
+
+      const { triangles, minZ } = extractTrianglesEnu(collisionRoot);
+      if (disposeCollisionSeparately) {
+        disposeObject3D(collisionRoot);
+      }
+
+      if (!container) {
+        container = document.createElement('div');
+        container.id = 'fpvmap-container';
+        Object.assign(container.style, {
+          position: 'fixed',
+          inset: '0',
+          width: '100%',
+          height: '100%',
+          zIndex: '0',
+          overflow: 'hidden',
+          background: parsed.manifest.environment.skyColor,
+        });
+        document.body.appendChild(container);
+        ownedContainer = true;
+      }
+
+      const created = await createBestRenderer();
+      renderer = created.renderer;
+      const isWebGPU = created.isWebGPU;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.0;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      Object.assign(renderer.domElement.style, {
         width: '100%',
         height: '100%',
-        zIndex: '0',
-        overflow: 'hidden',
-        background: parsed.manifest.environment.skyColor,
+        display: 'block',
       });
-      document.body.appendChild(container);
-      ownedContainer = true;
-    }
+      container.appendChild(renderer.domElement);
 
-    const { renderer, isWebGPU } = await createBestRenderer();
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.0;
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    Object.assign(renderer.domElement.style, {
-      width: '100%',
-      height: '100%',
-      display: 'block',
-    });
-    container.appendChild(renderer.domElement);
+      const env = parsed.manifest.environment;
+      scene.background = new THREE.Color(env.skyColor);
+      scene.fog = new THREE.Fog(env.horizonColor, env.fogNear, env.fogFar);
 
-    const scene = new THREE.Scene();
-    const env = parsed.manifest.environment;
-    scene.background = new THREE.Color(env.skyColor);
-    scene.fog = new THREE.Fog(env.horizonColor, env.fogNear, env.fogFar);
+      const hemi = new THREE.HemisphereLight(env.skyColor, env.groundColor, env.ambientIntensity);
+      scene.add(hemi);
 
-    const hemi = new THREE.HemisphereLight(env.skyColor, env.groundColor, env.ambientIntensity);
-    scene.add(hemi);
+      const sun = new THREE.DirectionalLight(env.sunColor, env.sunIntensity);
+      const [sx, sy, sz] = env.sunDirection;
+      sun.position.set(sx * 200, sy * 200, sz * 200);
+      scene.add(sun);
 
-    const sun = new THREE.DirectionalLight(env.sunColor, env.sunIntensity);
-    const [sx, sy, sz] = env.sunDirection;
-    sun.position.set(sx * 200, sy * 200, sz * 200);
-    scene.add(sun);
-
-    const envTextures: THREE.Texture[] = [];
-    if (parsed.environmentHdr) {
-      try {
-        const rgbeLoader = new RGBELoader();
-        const hdrTex = rgbeLoader.parse(toArrayBuffer(parsed.environmentHdr));
-        if (hdrTex) {
-          const dataTex = new THREE.DataTexture(
-            hdrTex.data,
-            hdrTex.width,
-            hdrTex.height,
-            THREE.RGBAFormat,
-            hdrTex.type,
-          );
-          dataTex.mapping = THREE.EquirectangularReflectionMapping;
-          dataTex.needsUpdate = true;
-          scene.environment = dataTex;
-          scene.background = dataTex;
-          envTextures.push(dataTex);
+      if (parsed.environmentHdr) {
+        try {
+          const hdrLoader = new HDRLoader();
+          const hdrTex = hdrLoader.parse(toArrayBuffer(parsed.environmentHdr));
+          if (hdrTex) {
+            const dataTex = new THREE.DataTexture(
+              hdrTex.data,
+              hdrTex.width,
+              hdrTex.height,
+              THREE.RGBAFormat,
+              hdrTex.type,
+            );
+            dataTex.mapping = THREE.EquirectangularReflectionMapping;
+            dataTex.flipY = true;
+            dataTex.minFilter = THREE.LinearFilter;
+            dataTex.magFilter = THREE.LinearFilter;
+            dataTex.generateMipmaps = false;
+            dataTex.colorSpace = THREE.LinearSRGBColorSpace;
+            dataTex.needsUpdate = true;
+            scene.environment = dataTex;
+            scene.background = dataTex;
+            envTextures.push(dataTex);
+          }
+        } catch (e) {
+          console.warn('Optional .fpvmap HDR environment failed to load:', e);
         }
-      } catch (e) {
-        console.warn('Optional .fpvmap HDR environment failed to load:', e);
       }
+
+      const fallbackFloorZ = parsed.manifest.bounds ? parsed.manifest.bounds.min[1] : minZ;
+      const collider = new MeshCollider(triangles, fallbackFloorZ);
+
+      const w = Math.max(1, container.clientWidth || window.innerWidth);
+      const h = Math.max(1, container.clientHeight || window.innerHeight);
+      const camera = new THREE.PerspectiveCamera(75, w / h, 0.025, Math.max(2000, env.fogFar * 2));
+
+      return new FpvMapWorldBackend({
+        parsed,
+        container,
+        ownedContainer,
+        renderer,
+        isWebGPU,
+        scene,
+        camera,
+        collider,
+        envTextures,
+      });
+    } catch (err) {
+      disposeObject3D(scene);
+      for (const tex of envTextures) tex.dispose();
+      if (renderer) {
+        renderer.dispose();
+        renderer.domElement.remove();
+      }
+      if (ownedContainer && container) {
+        container.remove();
+      }
+      throw err;
     }
-
-    const worldRoot = await loadGlb(parsed.worldGlb);
-    scene.add(worldRoot);
-
-    let collisionRoot: THREE.Object3D = worldRoot;
-    let disposeCollisionSeparately = false;
-    if (parsed.collisionGlb) {
-      collisionRoot = await loadGlb(parsed.collisionGlb);
-      disposeCollisionSeparately = true;
-    }
-
-    const { triangles, minZ } = extractTrianglesEnu(collisionRoot);
-    if (disposeCollisionSeparately) {
-      disposeObject3D(collisionRoot);
-    }
-
-    const fallbackFloorZ = parsed.manifest.bounds ? parsed.manifest.bounds.min[1] : minZ;
-    const collider = new MeshCollider(triangles, fallbackFloorZ);
-
-    const w = Math.max(1, container.clientWidth || window.innerWidth);
-    const h = Math.max(1, container.clientHeight || window.innerHeight);
-    const camera = new THREE.PerspectiveCamera(75, w / h, 0.1, Math.max(2000, env.fogFar * 2));
-
-    return new FpvMapWorldBackend({
-      parsed,
-      container,
-      ownedContainer,
-      renderer,
-      isWebGPU,
-      scene,
-      camera,
-      collider,
-      envTextures,
-    });
   }
 
   getSpawnEnu(spawnId?: string): { position: Vector3; yawRad: number; name: string } {
@@ -297,6 +326,7 @@ export class FpvMapWorldBackend implements IWorldBackend {
     const step = (ts: number) => {
       if (!active || this.disposed) return;
       onFrame(ts);
+      if (!active || this.disposed) return;
       this.renderer.render(this.scene, this.camera);
       for (const listener of this.postRenderListeners) {
         listener();

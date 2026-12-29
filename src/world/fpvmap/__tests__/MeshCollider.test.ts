@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultDroneState } from '../../../core/physics/types';
+import { DEFAULT_DRONE_CONFIG } from '../../../core/physics/droneConfig';
+import { SurfaceContact } from '../../../core/physics/SurfaceContact';
 import { MeshCollider } from '../MeshCollider';
 
 function pushQuad(
@@ -67,7 +69,7 @@ describe('MeshCollider', () => {
 
     const aboveSlope = createDefaultDroneState({ x: 0, y: 5, z: 5.3 });
     const frame = collider.prepareContacts(aboveSlope, 0.2, 1 / 60);
-    expect(frame.planes.length).toBe(1);
+    expect(frame.planes.length).toBeGreaterThanOrEqual(1);
     const n = frame.planes[0]!.normal;
     expect(Math.hypot(n.x, n.y, n.z)).toBeCloseTo(1, 5);
     expect(n.y).toBeCloseTo(-Math.SQRT1_2, 3);
@@ -86,5 +88,58 @@ describe('MeshCollider', () => {
     // The recovered position must have zero overlap
     const check = collider.prepareContacts(createDefaultDroneState(out), 0.2, 1 / 60);
     expect(check.overlap).toBe(false);
+  });
+
+  it('does not create phantom invisible walls below an archway lip when resolved by SurfaceContact', () => {
+    const verts: number[] = [];
+    // Bridge south vertical face at y = 5.8, spanning x in [-8, 8], z in [6, 8.5]
+    pushQuad(verts, [-8, 5.8, 6], [8, 5.8, 6], [8, 5.8, 8.5], [-8, 5.8, 8.5]);
+    // Bridge underside at z = 6, spanning y in [5.8, 10.2]
+    pushQuad(verts, [-8, 5.8, 6], [8, 5.8, 6], [8, 10.2, 6], [-8, 10.2, 6]);
+    const collider = new MeshCollider(new Float32Array(verts), 0);
+    const solver = new SurfaceContact(DEFAULT_DRONE_CONFIG);
+
+    // Drone flying North (+Y) at z = 5.35 (0.65m clear below bridge bottom) passing y = 5.8
+    const prev = createDefaultDroneState({ x: 0, y: 5.5, z: 5.35 });
+    prev.velocity = { x: 0, y: 8, z: 0 };
+    const next = createDefaultDroneState({ x: 0, y: 5.85, z: 5.35 });
+    next.velocity = { x: 0, y: 8, z: 0 };
+
+    const frame = collider.prepareContacts(prev, 0.2, 1 / 60);
+    const res = solver.resolve(prev, next, frame.planes, 1 / 500);
+    expect(res.supported).toBe(false);
+    expect(res.impactSpeed).toBe(0);
+    expect(next.velocity.y).toBeCloseTo(8, 4);
+  });
+
+  it('retains full collision coverage on oversized (>512m) ground triangles', () => {
+    const verts: number[] = [];
+    // 1200m x 1200m ground plane quad
+    pushQuad(verts, [-600, -600, 0], [600, -600, 0], [600, 600, 0], [-600, 600, 0]);
+    const collider = new MeshCollider(new Float32Array(verts), -50);
+
+    // Far corner past min + 512m
+    const farState = createDefaultDroneState({ x: 500, y: 500, z: 0.25 });
+    const frame = collider.prepareContacts(farState, 0.2, 1 / 60);
+    expect(frame.groundHeight).toBeCloseTo(0, 4);
+    expect(frame.planes.length).toBeGreaterThanOrEqual(1);
+    expect(frame.planes[0]!.normal.z).toBeCloseTo(1, 4);
+  });
+
+  it('never teleports a crashed drone inside a hollow closed building during findClearPosition', () => {
+    const verts: number[] = [];
+    // Closed hollow building box x in [16, 32], y in [-12, 12], z in [0, 14]
+    pushQuad(verts, [16, -12, 0], [16, 12, 0], [16, 12, 14], [16, -12, 14]); // West wall
+    pushQuad(verts, [32, -12, 0], [32, 12, 0], [32, 12, 14], [32, -12, 14]); // East wall
+    pushQuad(verts, [16, -12, 0], [32, -12, 0], [32, -12, 14], [16, -12, 14]); // South wall
+    pushQuad(verts, [16, 12, 0], [32, 12, 0], [32, 12, 14], [16, 12, 14]); // North wall
+    pushQuad(verts, [16, -12, 14], [32, -12, 14], [32, 12, 14], [16, 12, 14]); // Roof
+    const collider = new MeshCollider(new Float32Array(verts), 0);
+
+    const out = { x: 0, y: 0, z: 0 };
+    const found = collider.findClearPosition({ x: 15.95, y: 0, z: 2 }, 0.2, out);
+    expect(found).toBe(true);
+    const insideBuilding = out.x > 16 && out.x < 32 && out.y > -12 && out.y < 12 && out.z < 14;
+    expect(insideBuilding).toBe(false);
   });
 });

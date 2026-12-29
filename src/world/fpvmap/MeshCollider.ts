@@ -123,6 +123,38 @@ function rayDownTriangleZ(
   return z <= maxZ + 0.05 ? z : -Infinity;
 }
 
+/**
+ * Möller–Trumbore ray-segment vs triangle intersection in ENU.
+ * Returns true if segment P0 -> P1 intersects triangle ABC strictly between t in (1e-4, 1 - 1e-4).
+ */
+function segmentIntersectsTriangle(
+  p0x: number, p0y: number, p0z: number,
+  p1x: number, p1y: number, p1z: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): boolean {
+  const dx = p1x - p0x, dy = p1y - p0y, dz = p1z - p0z;
+  const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+  const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+  const hx = dy * e2z - dz * e2y;
+  const hy = dz * e2x - dx * e2z;
+  const hz = dx * e2y - dy * e2x;
+  const a = e1x * hx + e1y * hy + e1z * hz;
+  if (Math.abs(a) < 1e-9) return false;
+  const f = 1 / a;
+  const sx = p0x - ax, sy = p0y - ay, sz = p0z - az;
+  const u = f * (sx * hx + sy * hy + sz * hz);
+  if (u < -1e-5 || u > 1 + 1e-5) return false;
+  const qx = sy * e1z - sz * e1y;
+  const qy = sz * e1x - sx * e1z;
+  const qz = sx * e1y - sy * e1x;
+  const v = f * (dx * qx + dy * qy + dz * qz);
+  if (v < -1e-5 || u + v > 1 + 1e-5) return false;
+  const t = f * (e2x * qx + e2y * qy + e2z * qz);
+  return t > 1e-4 && t < 1 - 1e-4;
+}
+
 export class MeshCollider {
   readonly triangleCount: number;
   private readonly verts: Float32Array;
@@ -130,6 +162,7 @@ export class MeshCollider {
   private readonly invCell: number;
   private readonly grid3 = new Map<string, number[]>();
   private readonly grid2 = new Map<string, number[]>();
+  private readonly largeTriangles: number[] = [];
   private readonly visitedStamp: Uint32Array;
   private stamp = 0;
 
@@ -177,18 +210,22 @@ export class MeshCollider {
       const minZ = Math.floor(Math.min(az, bz, cz) * this.invCell);
       const maxZ = Math.floor(Math.max(az, bz, cz) * this.invCell);
 
-      // Guard against gigantic single triangles creating millions of cells: clamp span per axis
-      const sx0 = minX, sx1 = Math.min(maxX, minX + 128);
-      const sy0 = minY, sy1 = Math.min(maxY, minY + 128);
-      const sz0 = minZ, sz1 = Math.min(maxZ, minZ + 64);
+      const spanX = maxX - minX + 1;
+      const spanY = maxY - minY + 1;
+      const spanZ = maxZ - minZ + 1;
+      // Route oversized triangles (e.g. >512m ground quads) into largeTriangles instead of truncating coverage.
+      if (spanX * spanY * spanZ > 4096 || spanX > 64 || spanY > 64 || spanZ > 32) {
+        this.largeTriangles.push(t);
+        continue;
+      }
 
-      for (let ix = sx0; ix <= sx1; ix++) {
-        for (let iy = sy0; iy <= sy1; iy++) {
+      for (let ix = minX; ix <= maxX; ix++) {
+        for (let iy = minY; iy <= maxY; iy++) {
           const k2 = cellKey2(ix, iy);
           let col = this.grid2.get(k2);
           if (!col) { col = []; this.grid2.set(k2, col); }
           col.push(t);
-          for (let iz = sz0; iz <= sz1; iz++) {
+          for (let iz = minZ; iz <= maxZ; iz++) {
             const k3 = cellKey3(ix, iy, iz);
             let bucket = this.grid3.get(k3);
             if (!bucket) { bucket = []; this.grid3.set(k3, bucket); }
@@ -216,20 +253,24 @@ export class MeshCollider {
     const ix = Math.floor(x * this.invCell);
     const iy = Math.floor(y * this.invCell);
     const col = this.grid2.get(cellKey2(ix, iy));
-    if (!col || col.length === 0) return null;
 
     let bestZ = -Infinity;
     const v = this.verts;
-    for (let k = 0; k < col.length; k++) {
-      const i = col[k]! * 9;
-      const z = rayDownTriangleZ(
-        x, y, maxZ,
-        v[i]!, v[i + 1]!, v[i + 2]!,
-        v[i + 3]!, v[i + 4]!, v[i + 5]!,
-        v[i + 6]!, v[i + 7]!, v[i + 8]!,
-      );
-      if (z > bestZ) bestZ = z;
-    }
+    const checkList = (list: number[] | undefined) => {
+      if (!list) return;
+      for (let k = 0; k < list.length; k++) {
+        const i = list[k]! * 9;
+        const z = rayDownTriangleZ(
+          x, y, maxZ,
+          v[i]!, v[i + 1]!, v[i + 2]!,
+          v[i + 3]!, v[i + 4]!, v[i + 5]!,
+          v[i + 6]!, v[i + 7]!, v[i + 8]!,
+        );
+        if (z > bestZ) bestZ = z;
+      }
+    };
+    checkList(col);
+    checkList(this.largeTriangles);
     return Number.isFinite(bestZ) ? bestZ : null;
   }
 
@@ -246,34 +287,78 @@ export class MeshCollider {
     const v = this.verts;
     const closest = this.closestBuf;
 
+    const testTri = (t: number) => {
+      if (this.visitedStamp[t] === stamp) return;
+      this.visitedStamp[t] = stamp;
+
+      const i = t * 9;
+      closestPointOnTriangle(
+        px, py, pz,
+        v[i]!, v[i + 1]!, v[i + 2]!,
+        v[i + 3]!, v[i + 4]!, v[i + 5]!,
+        v[i + 6]!, v[i + 7]!, v[i + 8]!,
+        closest,
+      );
+      const dx = px - closest[0]!;
+      const dy = py - closest[1]!;
+      const dz = pz - closest[2]!;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < minDistSq) minDistSq = d2;
+    };
+
+    for (let ix = minX; ix <= maxX; ix++) {
+      for (let iy = minY; iy <= maxY; iy++) {
+        for (let iz = minZ; iz <= maxZ; iz++) {
+          const bucket = this.grid3.get(cellKey3(ix, iy, iz));
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k++) testTri(bucket[k]!);
+        }
+      }
+    }
+    for (let k = 0; k < this.largeTriangles.length; k++) testTri(this.largeTriangles[k]!);
+    return minDistSq;
+  }
+
+  private segmentHitsMesh(
+    p0x: number, p0y: number, p0z: number,
+    p1x: number, p1y: number, p1z: number,
+  ): boolean {
+    const stamp = this.nextStamp();
+    const minX = Math.floor(Math.min(p0x, p1x) * this.invCell);
+    const maxX = Math.floor(Math.max(p0x, p1x) * this.invCell);
+    const minY = Math.floor(Math.min(p0y, p1y) * this.invCell);
+    const maxY = Math.floor(Math.max(p0y, p1y) * this.invCell);
+    const minZ = Math.floor(Math.min(p0z, p1z) * this.invCell);
+    const maxZ = Math.floor(Math.max(p0z, p1z) * this.invCell);
+    const v = this.verts;
+
+    const testTri = (t: number): boolean => {
+      if (this.visitedStamp[t] === stamp) return false;
+      this.visitedStamp[t] = stamp;
+      const i = t * 9;
+      return segmentIntersectsTriangle(
+        p0x, p0y, p0z, p1x, p1y, p1z,
+        v[i]!, v[i + 1]!, v[i + 2]!,
+        v[i + 3]!, v[i + 4]!, v[i + 5]!,
+        v[i + 6]!, v[i + 7]!, v[i + 8]!,
+      );
+    };
+
     for (let ix = minX; ix <= maxX; ix++) {
       for (let iy = minY; iy <= maxY; iy++) {
         for (let iz = minZ; iz <= maxZ; iz++) {
           const bucket = this.grid3.get(cellKey3(ix, iy, iz));
           if (!bucket) continue;
           for (let k = 0; k < bucket.length; k++) {
-            const t = bucket[k]!;
-            if (this.visitedStamp[t] === stamp) continue;
-            this.visitedStamp[t] = stamp;
-
-            const i = t * 9;
-            closestPointOnTriangle(
-              px, py, pz,
-              v[i]!, v[i + 1]!, v[i + 2]!,
-              v[i + 3]!, v[i + 4]!, v[i + 5]!,
-              v[i + 6]!, v[i + 7]!, v[i + 8]!,
-              closest,
-            );
-            const dx = px - closest[0]!;
-            const dy = py - closest[1]!;
-            const dz = pz - closest[2]!;
-            const d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < minDistSq) minDistSq = d2;
+            if (testTri(bucket[k]!)) return true;
           }
         }
       }
     }
-    return minDistSq;
+    for (let k = 0; k < this.largeTriangles.length; k++) {
+      if (testTri(this.largeTriangles[k]!)) return true;
+    }
+    return false;
   }
 
   prepareContacts(state: DroneState, contactRadius: number, wallDt: number): ContactFrame {
@@ -297,97 +382,120 @@ export class MeshCollider {
     const v = this.verts;
     const closest = this.closestBuf;
 
+    const processTriangle = (t: number) => {
+      if (this.visitedStamp[t] === stamp) return;
+      this.visitedStamp[t] = stamp;
+
+      const i = t * 9;
+      const ax = v[i]!, ay = v[i + 1]!, az = v[i + 2]!;
+      const bx = v[i + 3]!, by = v[i + 4]!, bz = v[i + 5]!;
+      const cx = v[i + 6]!, cy = v[i + 7]!, cz = v[i + 8]!;
+
+      closestPointOnTriangle(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz, closest);
+      const qx = closest[0]!, qy = closest[1]!, qz = closest[2]!;
+      const dx = px - qx, dy = py - qy, dz = pz - qz;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq > queryRadiusSq) return;
+      if (distSq < minDistSq) minDistSq = distSq;
+
+      // Compute face unit normal, then orient double-sided toward the approaching drone.
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nLen = Math.hypot(nx, ny, nz);
+      if (nLen < 1e-8) return;
+      nx /= nLen; ny /= nLen; nz /= nLen;
+
+      let sideDot = dx * nx + dy * ny + dz * nz;
+      if (sideDot < -1e-6) {
+        nx = -nx; ny = -ny; nz = -nz;
+        sideDot = -sideDot;
+      }
+
+      // Check whether Q lies in an exterior edge/vertex Voronoi region (tangential offset > 1e-4).
+      // For exterior edge/vertex contacts, emit the Voronoi separating normal normalize(P - Q)
+      // and a tight radius so infinite face planes never create phantom walls past archway lips or rooftops.
+      const absSideDot = Math.abs(sideDot);
+      const tx = dx - sideDot * nx;
+      const ty = dy - sideDot * ny;
+      const tz = dz - sideDot * nz;
+      const tangSq = tx * tx + ty * ty + tz * tz;
+      const isExterior = tangSq > 1e-8;
+      let planeRadius = Math.max(queryRadius * 1.5, contactRadius * 2.5);
+      if (isExterior && distSq > 1e-10) {
+        const dLen = Math.sqrt(distSq);
+        nx = dx / dLen;
+        ny = dy / dLen;
+        nz = dz / dLen;
+        planeRadius = Math.max(contactRadius * 1.5, 0.35);
+      } else if (absSideDot <= 1e-6 && distSq > 1e-10) {
+        const dLen = Math.sqrt(distSq);
+        nx = dx / dLen;
+        ny = dy / dLen;
+        nz = dz / dLen;
+        planeRadius = Math.max(contactRadius * 1.5, 0.35);
+      }
+
+      // Deduplicate coplanar contacts (same normal & plane offset)
+      const offset = nx * qx + ny * qy + nz * qz;
+      let merged = false;
+      for (let c = 0; c < candidateCount; c++) {
+        const existing = this.candidates[c]!;
+        const nd = existing.nx * nx + existing.ny * ny + existing.nz * nz;
+        if (nd > 0.96) {
+          const existingOffset = existing.nx * existing.px + existing.ny * existing.py + existing.nz * existing.pz;
+          if (Math.abs(existingOffset - offset) < 0.08) {
+            if (distSq < existing.distSq) {
+              existing.px = qx; existing.py = qy; existing.pz = qz;
+              existing.nx = nx; existing.ny = ny; existing.nz = nz;
+              existing.distSq = distSq;
+              existing.planeRadius = Math.max(existing.planeRadius, planeRadius);
+            }
+            merged = true;
+            break;
+          }
+        }
+      }
+
+      if (!merged) {
+        if (candidateCount < this.candidates.length) {
+          const slot = this.candidates[candidateCount++]!;
+          slot.px = qx; slot.py = qy; slot.pz = qz;
+          slot.nx = nx; slot.ny = ny; slot.nz = nz;
+          slot.distSq = distSq;
+          slot.planeRadius = planeRadius;
+        } else {
+          let worstIdx = 0;
+          let worstDist = this.candidates[0]!.distSq;
+          for (let c = 1; c < candidateCount; c++) {
+            if (this.candidates[c]!.distSq > worstDist) {
+              worstDist = this.candidates[c]!.distSq;
+              worstIdx = c;
+            }
+          }
+          if (distSq < worstDist) {
+            const slot = this.candidates[worstIdx]!;
+            slot.px = qx; slot.py = qy; slot.pz = qz;
+            slot.nx = nx; slot.ny = ny; slot.nz = nz;
+            slot.distSq = distSq;
+            slot.planeRadius = planeRadius;
+          }
+        }
+      }
+    };
+
     for (let ix = minX; ix <= maxX; ix++) {
       for (let iy = minY; iy <= maxY; iy++) {
         for (let iz = minZ; iz <= maxZ; iz++) {
           const bucket = this.grid3.get(cellKey3(ix, iy, iz));
           if (!bucket) continue;
-          for (let k = 0; k < bucket.length; k++) {
-            const t = bucket[k]!;
-            if (this.visitedStamp[t] === stamp) continue;
-            this.visitedStamp[t] = stamp;
-
-            const i = t * 9;
-            const ax = v[i]!, ay = v[i + 1]!, az = v[i + 2]!;
-            const bx = v[i + 3]!, by = v[i + 4]!, bz = v[i + 5]!;
-            const cx = v[i + 6]!, cy = v[i + 7]!, cz = v[i + 8]!;
-
-            closestPointOnTriangle(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz, closest);
-            const qx = closest[0]!, qy = closest[1]!, qz = closest[2]!;
-            const dx = px - qx, dy = py - qy, dz = pz - qz;
-            const distSq = dx * dx + dy * dy + dz * dz;
-            if (distSq > queryRadiusSq) continue;
-            if (distSq < minDistSq) minDistSq = distSq;
-
-            // Compute face unit normal, then orient double-sided toward the approaching drone.
-            const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-            const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-            let nx = e1y * e2z - e1z * e2y;
-            let ny = e1z * e2x - e1x * e2z;
-            let nz = e1x * e2y - e1y * e2x;
-            const nLen = Math.hypot(nx, ny, nz);
-            if (nLen < 1e-8) continue;
-            nx /= nLen; ny /= nLen; nz /= nLen;
-
-            const sideDot = dx * nx + dy * ny + dz * nz;
-            if (sideDot < -1e-6) {
-              nx = -nx; ny = -ny; nz = -nz;
-            } else if (Math.abs(sideDot) <= 1e-6 && distSq > 1e-10) {
-              // Edge/vertex contact nearly coplanar with face: point normal along drone - closest.
-              const dLen = Math.sqrt(distSq);
-              nx = dx / dLen; ny = dy / dLen; nz = dz / dLen;
-            }
-
-            // Deduplicate coplanar contacts (same normal & plane offset)
-            const offset = nx * qx + ny * qy + nz * qz;
-            let merged = false;
-            for (let c = 0; c < candidateCount; c++) {
-              const existing = this.candidates[c]!;
-              const nd = existing.nx * nx + existing.ny * ny + existing.nz * nz;
-              if (nd > 0.96) {
-                const existingOffset = existing.nx * existing.px + existing.ny * existing.py + existing.nz * existing.pz;
-                if (Math.abs(existingOffset - offset) < 0.08) {
-                  if (distSq < existing.distSq) {
-                    existing.px = qx; existing.py = qy; existing.pz = qz;
-                    existing.nx = nx; existing.ny = ny; existing.nz = nz;
-                    existing.distSq = distSq;
-                  }
-                  merged = true;
-                  break;
-                }
-              }
-            }
-
-            if (!merged) {
-              if (candidateCount < this.candidates.length) {
-                const slot = this.candidates[candidateCount++]!;
-                slot.px = qx; slot.py = qy; slot.pz = qz;
-                slot.nx = nx; slot.ny = ny; slot.nz = nz;
-                slot.distSq = distSq;
-                slot.planeRadius = Math.max(queryRadius * 2, 2.5);
-              } else {
-                // Replace farthest candidate if closer
-                let worstIdx = 0;
-                let worstDist = this.candidates[0]!.distSq;
-                for (let c = 1; c < candidateCount; c++) {
-                  if (this.candidates[c]!.distSq > worstDist) {
-                    worstDist = this.candidates[c]!.distSq;
-                    worstIdx = c;
-                  }
-                }
-                if (distSq < worstDist) {
-                  const slot = this.candidates[worstIdx]!;
-                  slot.px = qx; slot.py = qy; slot.pz = qz;
-                  slot.nx = nx; slot.ny = ny; slot.nz = nz;
-                  slot.distSq = distSq;
-                  slot.planeRadius = Math.max(queryRadius * 2, 2.5);
-                }
-              }
-            }
-          }
+          for (let k = 0; k < bucket.length; k++) processTriangle(bucket[k]!);
         }
       }
     }
+    for (let k = 0; k < this.largeTriangles.length; k++) processTriangle(this.largeTriangles[k]!);
 
     // Insertion-sort candidates by distSq ascending (small N <= 32, zero allocations)
     for (let i = 1; i < candidateCount; i++) {
@@ -429,7 +537,11 @@ export class MeshCollider {
     const clearance = contactRadius + 0.35;
     const clearanceSq = clearance * clearance;
 
-    const testPoint = (x: number, y: number, z: number): boolean => {
+    const testPoint = (x: number, y: number, z: number, checkLineOfSight: boolean): boolean => {
+      if (z < this.fallbackFloorZ + clearance) return false;
+      if (checkLineOfSight && this.segmentHitsMesh(candidate.x, candidate.y, candidate.z, x, y, z)) {
+        return false;
+      }
       if (this.minDistanceSqAt(x, y, z, clearance + 0.25) >= clearanceSq) {
         out.x = x;
         out.y = y;
@@ -439,22 +551,23 @@ export class MeshCollider {
       return false;
     };
 
-    if (testPoint(candidate.x, candidate.y, candidate.z)) return true;
+    if (testPoint(candidate.x, candidate.y, candidate.z, false)) return true;
 
-    const zOffsets = [0, 1, 2, 4, 8, 16];
-    const rings = [0, 2, 4];
+    // 1. Try purely upward recovery first (never tunnels sideways into a hollow building)
+    for (const dz of [1, 2, 4, 8, 16]) {
+      if (testPoint(candidate.x, candidate.y, candidate.z + dz, true)) return true;
+    }
+
+    // 2. Try horizontal rings with line-of-sight check so recovery never crosses a wall
     const dirs = [
       [1, 0], [-1, 0], [0, 1], [0, -1],
       [0.707, 0.707], [-0.707, 0.707], [0.707, -0.707], [-0.707, -0.707],
     ];
-
-    for (const dz of zOffsets) {
-      for (const r of rings) {
-        if (r === 0) {
-          if (dz > 0 && testPoint(candidate.x, candidate.y, candidate.z + dz)) return true;
-        } else {
-          for (const [dx, dy] of dirs) {
-            if (testPoint(candidate.x + dx! * r, candidate.y + dy! * r, candidate.z + dz)) return true;
+    for (const dz of [0, 1, 2, 4, 8, 16]) {
+      for (const r of [2, 4]) {
+        for (const [dx, dy] of dirs) {
+          if (testPoint(candidate.x + dx! * r, candidate.y + dy! * r, candidate.z + dz, true)) {
+            return true;
           }
         }
       }

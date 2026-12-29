@@ -161,6 +161,41 @@ describe("GameLoop wall-clock integration", () => {
     expect(useStore.getState().throttle).toBeCloseTo(0.8, 2);
   });
 
+  it("applies initialYawRad on spawn and restores it on reset()", () => {
+    const yawViewer = {
+      scene: { preUpdate: new Cesium.Event() },
+      camera: { frustum: new Cesium.PerspectiveFrustum({ aspectRatio: 16 / 9 }), setView: () => {} },
+      entities: new Cesium.EntityCollection(),
+    } as unknown as Cesium.Viewer;
+    const yawTerrain = {
+      setExclusions: () => {},
+      sampleAtPosition: () => {},
+      getGroundHeight: () => 0,
+      sampleSurfaceInto: (_position: unknown, out: { height: number; source: string }) => {
+        out.height = 0; out.source = 'tiles';
+      },
+    } as unknown as TerrainSampler;
+    const yawLoop = new GameLoop({
+      viewer: yawViewer,
+      enuFrame: Cesium.Matrix4.IDENTITY,
+      physicsConfig: DEFAULT_DRONE_CONFIG,
+      ratesConfig: DEFAULT_RATES,
+      terrainSampler: yawTerrain,
+      initialPosition: { x: 10, y: 20, z: 5 },
+      initialYawRad: -Math.PI / 2,
+    });
+    const readYaw = (q: { w: number; x: number; y: number; z: number }) =>
+      Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
+
+    expect(readYaw(yawLoop.getDroneState().quaternion)).toBeCloseTo(-Math.PI / 2, 4);
+    yawLoop.getDroneState().position.x = 99;
+    yawLoop.getDroneState().quaternion = { w: 1, x: 0, y: 0, z: 0 };
+    yawLoop.reset();
+    expect(yawLoop.getDroneState().position).toEqual({ x: 10, y: 20, z: 5 });
+    expect(readYaw(yawLoop.getDroneState().quaternion)).toBeCloseTo(-Math.PI / 2, 4);
+    yawLoop.stop();
+  });
+
   it("polls the connected radio at the 500Hz simulation rate", () => {
     loop.stop();
     let polls = 0;
