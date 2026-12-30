@@ -359,6 +359,10 @@ export class FpvMapLivingWorld {
         const nativeLen = Math.max(size.z, size.x, 0.1);
         const scale = model.length / nativeLen;
         gltf.scene.scale.setScalar(scale);
+        // Normalize X-forward custom car GLBs to +Z-forward so all 8 models align with Math.PI - pose.heading.
+        if (size.x > size.z) {
+          gltf.scene.rotation.y = -Math.PI / 2;
+        }
         const scaledBox = new THREE.Box3().setFromObject(gltf.scene);
         gltf.scene.position.y -= scaledBox.min.y;
         wrapper.add(gltf.scene);
