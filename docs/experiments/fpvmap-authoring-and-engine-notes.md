@@ -38,7 +38,7 @@ Captured 2026-12-30 from implementing `FpvMapWorldBackend` (Three.js WebGPU / We
 
 ## 6. Map-Builder Pipeline & Mandatory QA Gate (`MAP-BUILDER-AGENT`)
 
-When building the automated map builder, structure it as a deterministic CLI/MCP pipeline followed by a mandatory verification gate:
+Package the automated map builder as a **project skill** (e.g., `.agents/skills/build-fpvmap/` with `SKILL.md` + bundled deterministic CLI scripts) so any coding agent opening the repo can build or iteratively edit `.fpvmap` packs with zero browser runtime bloat:
 
 1. **Ingest & synthesize:** Read open geographic/elevation data, extrude regional architecture, generate crisp programmatic signage/facade atlases (`<= 2048px`), and snap hero landmark `.glb` meshes.
 2. **Sanitize for WebGPU:** Enforce `<= 4096px` textures, `MASK` alpha cutouts for foliage/fences, valid 3-channel RGB normal maps, zero external URIs, and explicit `y-up-meters` transforms.
