@@ -1,0 +1,66 @@
+---
+name: build-fpvmap
+description: Converts, chunks, sanitizes, validates, unpacks, and repacks self-contained .fpvmap v1 worlds for satellite-drone-simulator. Use when building a new .fpvmap from local FBX/blend/GLB assets, converting a large multi-district map with spatial chunks and collision.glb, editing an existing .fpvmap pack, or validating a .fpvmap before loading it in the simulator.
+---
+
+# Build `.fpvmap`
+
+Converts local 3D scene sources (`.fbx`, `.blend`, `.glb`) into self-contained, WebGPU-safe, `DEFLATE`-compressed `.fpvmap` v1 archives ready to drag into `satellite-drone-simulator`.
+
+See [REFERENCE.md](REFERENCE.md) for the `recipe.json` schema, manifest contract, and WebGPU/collision rules.
+
+## Workflow Checklist
+
+```
+- [ ] Inspect sources (bounds, LOD meshes, missing/oversized textures)
+- [ ] Author recipe.json (origin, chunkSize, maxTextureDim, spawns, emitCollision)
+- [ ] Convert via Blender -> world.glb, optional chunks/*.glb, collision.glb, build-report.json
+- [ ] Pack via pack-fpvmap.mjs -> DEFLATE .fpvmap (auto-patches BLEND->MASK cutouts)
+- [ ] Validate via validate-fpvmap.mjs (0 external URIs, <=512 MiB, valid GLBs & spawns)
+- [ ] Visual QA in browser across spawns (upright, textures, AGL, collision, 0 console errors)
+```
+
+## Commands
+
+### 1. Inspect Source Assets (Blender)
+```bash
+blender --background --python .agents/skills/build-fpvmap/scripts/inspect-assets.py -- \
+  --input <path/to/scene.fbx> --out <inspect.json>
+```
+
+### 2. Convert & Chunk (Blender)
+```bash
+blender --background --python .agents/skills/build-fpvmap/scripts/convert-blender.py -- \
+  --recipe <path/to/recipe.json>
+```
+Writes `world.glb`, `chunks/*.glb` (when `chunkSize > 0`), `collision.glb` (when `emitCollision: true`), and `build-report.json` (world-space `bounds`, chunk AABBs, raycast-verified `spawns`) into `recipe.outputDir`.
+
+### 3. Pack `.fpvmap` (Node)
+```bash
+node .agents/skills/build-fpvmap/scripts/pack-fpvmap.mjs --recipe <path/to/recipe.json> --out <out.fpvmap>
+```
+To repack an unpacked/edited directory directly:
+```bash
+node .agents/skills/build-fpvmap/scripts/pack-fpvmap.mjs --dir <unpacked-dir> --out <out.fpvmap>
+```
+
+### 4. Validate `.fpvmap` (Node)
+```bash
+node .agents/skills/build-fpvmap/scripts/validate-fpvmap.mjs <out.fpvmap>
+```
+
+### 5. Unpack for Direct Editing (Node)
+```bash
+node .agents/skills/build-fpvmap/scripts/unpack-fpvmap.mjs <in.fpvmap> <out-dir>
+```
+
+## Critical Rules
+
+- **Chunked maps require `collision.glb`:** `FpvMapWorldBackend` builds `MeshCollider` from `collision.glb` if present, otherwise only from `world.glb`. Always set `emitCollision: true` when `chunkSize > 0`.
+- **WebGPU texture ceiling:** Textures `> 4096px` fail WebGPU texture creation. Set `maxTextureDim` to `1024` (multi-km maps) or `2048` (standard) in `recipe.json`.
+- **Unity/FBX zero-opacity quirk:** `convert-blender.py` resets Principled BSDF `Alpha = 0` to `1.0` while preserving linked image alpha textures.
+- **Cutout alpha (`MASK` vs `BLEND`):** `pack-fpvmap.mjs` converts `BLEND` materials to `MASK` (`alphaCutoff: 0.45`) except true glass/water/window names so foliage, fences, and wires depth-sort cleanly in WebGPU.
+- **Large multi-source worlds:** `convert-blender.py` converts each source file in an isolated empty Blender scene (avoiding Blender's O(N²) object/material slowdown past ~20k objects), exports per-source chunks, and merges one texture-free `collision.glb` at the end.
+- **Size cap:** Both the archive and every inflated entry must stay `<= 512 MiB`. `pack-fpvmap.mjs` compresses at `DEFLATE` level 6 and auto-retries level 9 if slightly over the cap.
+- **Public repo safety:** Keep copyrighted/local source files and generated `.fpvmap` packs strictly inside gitignored `.local/`. Never commit third-party assets or machine-local paths.
+- **Mandatory browser QA:** Never treat export exit `0` as done. Load the `.fpvmap` in the simulator with your set's browser-driving capability, inspect screenshots across spawns, verify upright orientation, textures, AGL readout, collision response, `0` console errors, and `0` failed requests.
