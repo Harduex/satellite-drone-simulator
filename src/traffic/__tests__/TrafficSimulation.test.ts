@@ -579,6 +579,21 @@ it("reports cruise, brake, and wait vehicle behavior states", () => {
   for (let i = 0; i < 6; i++) simulation.step(0.1);
   expect(frames[0]!.behaviorState).toBe("wait");
 });
+it("breaks external hazard deadlock after 2.5s so cars do not freeze forever", () => {
+  const edges = [road("straight", "a", "b", -500, 0, 1000, 0, [], "primary")];
+  const { simulation, frames } = fleet(edges, [
+    { edgeId: "straight", distance: 200, speed: 0, next: null },
+  ]);
+  const car = frames[0]!;
+  // Stationary pedestrian right in front of bumper
+  simulation.setEnvironmentHazards(null, [
+    { x: car.current.position.x + 3.5, y: car.current.position.y, z: car.current.position.z },
+  ]);
+  const startX = car.current.position.x;
+  for (let i = 0; i < 40; i++) simulation.step(0.1);
+  expect(car.current.position.x).toBeGreaterThan(startX + 1.5);
+  expect(car.speed).toBeGreaterThan(0.5);
+});
 it("brakes for a pedestrian or low-hovering drone in the forward lane", () => {
   const edges = [road("straight", "a", "b", -500, 0, 1000, 0, [], "primary")];
   const { simulation, frames } = fleet(edges, [

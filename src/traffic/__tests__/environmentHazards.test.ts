@@ -21,6 +21,11 @@ describe('computeVehicleHazardDistance', () => {
   it('includes the drone and picks the minimum', () => {
     expect(computeVehicleHazardDistance(P(0, 0), 0, 4, P(0, 4), [P(0, 8)])).toBeCloseTo(2);
   });
+  it('ignores sidewalk pedestrians outside the 1.1m lane corridor while still detecting drones up to 1.8m', () => {
+    expect(computeVehicleHazardDistance(P(0, 0), 0, 4, null, [P(1.6, 6)])).toBe(Infinity);
+    expect(computeVehicleHazardDistance(P(0, 0), 0, 4, null, [P(0.8, 6)])).toBeCloseTo(4);
+    expect(computeVehicleHazardDistance(P(0, 0), 0, 4, P(1.5, 6), [])).toBeCloseTo(4);
+  });
 });
 
 describe('findOncomingVehicleHeading', () => {
@@ -36,7 +41,9 @@ describe('findOncomingVehicleHeading', () => {
   });
   it('returns null for slow, far, or wide vehicles', () => {
     expect(findOncomingVehicleHeading(P(0, 10), [v(0, 6, 0, 0.5)])).toBeNull();
+    expect(findOncomingVehicleHeading(P(0, 10), [v(0, 6, 0, 1.0)])).toBeNull();
     expect(findOncomingVehicleHeading(P(0, 10), [v(0, 20, 0)])).toBeNull();
+    expect(findOncomingVehicleHeading(P(0, 10), [v(2.0, 6, 0)])).toBeNull();
     expect(findOncomingVehicleHeading(P(0, 10), [v(5, 6, 0)])).toBeNull();
   });
 });

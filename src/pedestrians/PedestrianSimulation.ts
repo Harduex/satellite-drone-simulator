@@ -19,6 +19,7 @@ export class PedestrianSimulation {
     private randomState = 73;
     private nextId = 0;
     private populationTime = 0;
+    private blockedTimers = new Map<number, number>();
     private random(): number { this.randomState = (Math.imul(this.randomState, 1664525) + 1013904223) >>> 0; return this.randomState / 4294967296; }
     private pickMovementState(baseSpeed: number): PedestrianBehaviorState {
         return baseSpeed < 1.25 ? 'stroll' : 'walk';
@@ -33,7 +34,7 @@ export class PedestrianSimulation {
     setCenter(center: Point3): void { this.center = { ...center }; }
     setDronePosition(pos: Point3 | null): void { this.dronePosition = pos ? { ...pos } : null; }
     setVehicleHazards(vehicles: readonly MovingVehicleHazard[]): void { this.vehicleHazards = vehicles; }
-    reset(center: Point3): void { this.center = { ...center }; this.people = []; this.populationTime = 0; }
+    reset(center: Point3): void { this.center = { ...center }; this.people = []; this.blockedTimers.clear(); this.populationTime = 0; }
     getFrames(): readonly PedestrianFrame[] { return this.people; }
     private nearby(p: Point3): boolean { return Math.hypot(p.x - this.center.x, p.y - this.center.y) <= PEDESTRIANS.radius; }
     step(delta: number): void {
@@ -133,15 +134,37 @@ export class PedestrianSimulation {
             }
             if (!this.nearby(pose.position))
                 continue;
-            // Narrow mapped centerlines cannot support passing crowds safely.
-            const crowded = person.speed > 0 && this.people.some(other => other.id !== person.id && Math.hypot(other.current.position.x - pose.position.x, other.current.position.y - pose.position.y) < .8);
-            if (!crowded) {
+            // Avoid walking into a same-direction or stationary person ahead, while allowing
+            // head-on pedestrians to pass smoothly and stepping past stationary blockers after 1.5s.
+            const sinH = Math.sin(pose.heading);
+            const cosH = Math.cos(pose.heading);
+            const blockedTimer = this.blockedTimers.get(person.id) ?? 0;
+            const crowded = person.speed > 0 && blockedTimer < 1.5 && this.people.some(other => {
+                if (other.id === person.id) return false;
+                if (Math.hypot(other.current.position.x - pose.position.x, other.current.position.y - pose.position.y) >= .8)
+                    return false;
+                const fwd = (other.current.position.x - person.current.position.x) * sinH
+                    + (other.current.position.y - person.current.position.y) * cosH;
+                if (fwd <= 0.05) return false;
+                const headingDot = Math.cos(other.current.heading - pose.heading);
+                return other.speed < 0.2 || headingDot > 0.15;
+            });
+            if (crowded) {
+                this.blockedTimers.set(person.id, blockedTimer + delta);
+            } else {
+                this.blockedTimers.delete(person.id);
                 person.walked += Math.hypot(pose.position.x - person.current.position.x, pose.position.y - person.current.position.y);
                 person.current = pose;
                 person.distance = distance;
                 person.edgeId = next.id;
             }
             survivors.push(person);
+        }
+        if (this.blockedTimers.size > survivors.length) {
+            const alive = new Set(survivors.map(p => p.id));
+            for (const id of this.blockedTimers.keys()) {
+                if (!alive.has(id)) this.blockedTimers.delete(id);
+            }
         }
         this.people = survivors;
         this.populationTime += delta;

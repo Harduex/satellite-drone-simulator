@@ -1,16 +1,7 @@
 import * as Cesium from "cesium";
 import type { VehicleFrame, VehiclePose } from "../../traffic/TrafficTypes";
-import { TRAFFIC_MODELS } from "../../traffic/TrafficConfig";
+import { selectRealisticCarForFrame } from "../fpvmap/realisticCars";
 
-const PALETTE = [
-  "#b93832",
-  "#235991",
-  "#d4d7d9",
-  "#393d42",
-  "#e4d9bd",
-  "#397158",
-];
-const SPORTS_PALETTE = ["#ffdb00", "#ff2020", "#1677ff"];
 export function interpolatePose(
   a: VehiclePose,
   b: VehiclePose,
@@ -33,7 +24,8 @@ export function interpolatePose(
 }
 interface RenderCar {
   model: Cesium.Model;
-  modelIndex: number;
+  assetIndex: number;
+  zOffset: number;
   shader: Cesium.CustomShader;
 }
 export class TrafficRenderer {
@@ -45,7 +37,7 @@ export class TrafficRenderer {
   private environmentExposure = 1;
   private failedModels = new Set<number>();
   private credit = new Cesium.Credit(
-    '<a href="https://openfreemap.org/">OpenFreeMap</a> · <a href="https://openmaptiles.org/">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a> · Cars: Kenney + originals (CC0)',
+    '<a href="https://openfreemap.org/">OpenFreeMap</a> · <a href="https://openmaptiles.org/">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a> · Cars: mintdotgg (CC0)',
     true,
   );
   private scratchRotation = new Cesium.Matrix3();
@@ -89,8 +81,9 @@ export class TrafficRenderer {
     for (const frame of frames) {
       const car = this.cars.get(frame.id);
       if (!car) {
+        const { assetIndex } = selectRealisticCarForFrame(frame.modelIndex, frame.id);
         if (
-          !this.failedModels.has(frame.modelIndex) &&
+          !this.failedModels.has(assetIndex) &&
           !this.pending.has(frame.id) &&
           this.pending.size < 4
         )
@@ -98,7 +91,7 @@ export class TrafficRenderer {
         continue;
       }
       const pose = interpolatePose(frame.previous, frame.current, alpha);
-      // The normalized asset uses X forward; ENU heading is clockwise from north.
+      // Realistic car GLBs are Y-up, +Z-forward; Cesium maps +Z -> local +X (East).
       const rotation = Cesium.Matrix3.fromHeadingPitchRoll(
         new Cesium.HeadingPitchRoll(pose.heading - Math.PI / 2, pose.pitch, 0),
         this.scratchRotation,
@@ -108,7 +101,7 @@ export class TrafficRenderer {
         new Cesium.Cartesian3(
           pose.position.x,
           pose.position.y,
-          pose.position.z + 0.12,
+          pose.position.z + car.zOffset,
         ),
         this.scratchLocal,
       );
@@ -122,24 +115,18 @@ export class TrafficRenderer {
   }
   private load(frame: VehicleFrame): void {
     this.pending.add(frame.id);
-    const model = TRAFFIC_MODELS[frame.modelIndex] ?? TRAFFIC_MODELS[0];
-    const palette = model.paint === "sports" ? SPORTS_PALETTE : PALETTE;
-    const color = Cesium.Color.fromCssColorString(
-      palette[frame.colorIndex % palette.length] ?? palette[0]!,
-    );
+    const { asset, assetIndex } = selectRealisticCarForFrame(frame.modelIndex, frame.id);
+    const scale = asset.length / asset.nativeLength;
+    const zOffset = -asset.minY * scale + 0.04;
     const shader = new Cesium.CustomShader({
       uniforms: {
         u_environmentExposure: {
           type: Cesium.UniformType.FLOAT,
           value: this.environmentExposure,
         },
-        u_bodyColor: {
-          type: Cesium.UniformType.VEC3,
-          value: new Cesium.Cartesian3(color.red, color.green, color.blue),
-        },
       },
       fragmentShaderText:
-        "void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) { if (material.diffuse.r > 0.95 && material.diffuse.b > 0.95 && material.diffuse.g < 0.01) { material.diffuse = u_bodyColor; } material.diffuse *= u_environmentExposure; material.emissive *= u_environmentExposure; }",
+        "void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) { material.diffuse *= u_environmentExposure; material.emissive *= u_environmentExposure; }",
     });
     const pose = frame.current;
     const rotation = Cesium.Matrix3.fromHeadingPitchRoll(
@@ -148,15 +135,16 @@ export class TrafficRenderer {
     );
     Cesium.Matrix4.fromRotationTranslation(
       rotation,
-      new Cesium.Cartesian3(pose.position.x, pose.position.y, pose.position.z + 0.12),
+      new Cesium.Cartesian3(pose.position.x, pose.position.y, pose.position.z + zOffset),
       this.scratchLocal,
     );
     const matrix = Cesium.Matrix4.multiply(this.frame, this.scratchLocal, new Cesium.Matrix4());
     void Cesium.Model.fromGltfAsync({
-      url: `${import.meta.env.BASE_URL}models/traffic/${model.name}.glb`,
+      url: `${import.meta.env.BASE_URL}${asset.file}`,
       modelMatrix: matrix,
-      upAxis: Cesium.Axis.Z,
-      forwardAxis: Cesium.Axis.X,
+      scale,
+      upAxis: Cesium.Axis.Y,
+      forwardAxis: Cesium.Axis.Z,
       shadows: Cesium.ShadowMode.DISABLED,
       customShader: shader,
       incrementallyLoadTextures: false,
@@ -172,14 +160,15 @@ export class TrafficRenderer {
         this.scene.primitives.add(model);
         this.cars.set(frame.id, {
           model,
-          modelIndex: frame.modelIndex,
+          assetIndex,
+          zOffset,
           shader,
         });
         this.exclusionsChanged();
       })
       .catch((error) => {
         shader.destroy();
-        this.failedModels.add(frame.modelIndex);
+        this.failedModels.add(assetIndex);
         if (!this.disposed)
           console.warn(
             "Traffic model unavailable",

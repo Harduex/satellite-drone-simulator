@@ -25,7 +25,7 @@ it('does not resurrect a model after pause or dispose', async () => {
         load.mockRestore();
     }
 });
-it('uses local native assets, shirt UV tint and actual primitive exclusions', async () => {
+it('uses Rocketbox avatars, exposure shader, clip switching, and actual primitive exclusions', async () => {
     const model = { modelMatrix: new Cesium.Matrix4(), destroy: vi.fn(), ready: true, activeAnimations: { add: vi.fn(), removeAll: vi.fn(), animateWhilePaused: false } } as unknown as Cesium.Model;
     const load = vi.spyOn(Cesium.Model, 'fromGltfAsync').mockResolvedValue(model);
     const add = vi.fn(), remove = vi.fn();
@@ -37,11 +37,15 @@ it('uses local native assets, shirt UV tint and actual primitive exclusions', as
         await Promise.resolve();
         expect(renderer.getExclusions()).toEqual([model]);
         const options = load.mock.calls[0]![0]!;
-        expect(options.url).toContain('models/pedestrians/male-a.glb');
-        expect(options.customShader!.fragmentShaderText).toContain('texCoord_0');
+        expect(options.url).toContain('models/pedestrians/rocketbox/');
+        expect(options.scale).toBe(1);
+        expect(options.customShader!.fragmentShaderText).not.toContain('texCoord_0');
         expect(options.customShader!.fragmentShaderText).toContain('u_environmentExposure');
         renderer.update([frame], .5);
         expect(model.activeAnimations.animateWhilePaused).toBe(true);
+        expect(model.activeAnimations.add).toHaveBeenCalledWith(expect.objectContaining({ name: 'stroll' }));
+        renderer.update([{ ...frame, speed: 0, behaviorState: 'idle' }], .5);
+        expect(model.activeAnimations.add).toHaveBeenCalledWith(expect.objectContaining({ name: 'idle_look_around' }));
         renderer.update([], 0);
         expect(remove).toHaveBeenCalledWith(model);
     }

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import * as Cesium from "cesium";
 import { interpolatePose, TrafficRenderer } from "../TrafficRenderer";
+import { selectRealisticCarForFrame } from "../../fpvmap/realisticCars";
 import type { VehicleFrame } from "../../../traffic/TrafficTypes";
 it('places a loaded car at its road pose before adding it to the scene', async () => {
   const pose = { position: { x: 120, y: 45, z: 8 }, heading: 0.7, pitch: 0.1 };
@@ -13,14 +14,17 @@ it('places a loaded car at its road pose before adding it to the scene', async (
     creditDisplay: { addStaticCredit: vi.fn(), removeStaticCredit: vi.fn() },
   } as unknown as Cesium.Viewer;
   const renderer = new TrafficRenderer(viewer, Cesium.Matrix4.IDENTITY, () => {});
+  const { asset } = selectRealisticCarForFrame(0, 1);
+  const expectedZ = 8 + (-asset.minY * (asset.length / asset.nativeLength) + 0.04);
   try {
     renderer.update([{ id: 1, modelIndex: 0, colorIndex: 0, previous: pose, current: pose,
       speed: 0, length: 4.3, edgeId: 'a', distance: 0 }], 0);
     await vi.waitFor(() => expect(add).toHaveBeenCalledOnce());
     const matrix = add.mock.calls[0]![0].modelMatrix;
-    expect(Cesium.Matrix4.getTranslation(matrix, new Cesium.Cartesian3())).toEqual(
-      new Cesium.Cartesian3(120, 45, 8.12),
-    );
+    const tr = Cesium.Matrix4.getTranslation(matrix, new Cesium.Cartesian3());
+    expect(tr.x).toBeCloseTo(120, 5);
+    expect(tr.y).toBeCloseTo(45, 5);
+    expect(tr.z).toBeCloseTo(expectedZ, 5);
     const initial = Cesium.Matrix4.clone(matrix);
     renderer.update([{ id: 1, modelIndex: 0, colorIndex: 0, previous: pose, current: pose,
       speed: 0, length: 4.3, edgeId: 'a', distance: 0 }], 0);
@@ -31,8 +35,8 @@ it('places a loaded car at its road pose before adding it to the scene', async (
   }
 });
 it.each([
-  [5, "sports-wedge"], [6, "sports-berlinetta"], [7, "sports-turbo"],
-])("loads sports model %i with vivid body paint", async (modelIndex, name) => {
+  [5, "1990s-tuner-coupe"], [6, "1990s-supercar"], [7, "1990s-supercar"],
+])("loads sports model %i as realistic sports vehicle %s", async (modelIndex, name) => {
   const loader = vi.spyOn(Cesium.Model, "fromGltfAsync").mockImplementation(
     async () => ({ destroy: vi.fn() }) as unknown as Cesium.Model,
   );
@@ -43,21 +47,16 @@ it.each([
   const renderer = new TrafficRenderer(viewer, Cesium.Matrix4.IDENTITY, () => {});
   const pose = { position: { x: 0, y: 0, z: 0 }, heading: 0, pitch: 0 };
   try {
-    for (let colorIndex = 0; colorIndex < 6; colorIndex++) {
-      renderer.update([{
-        id: colorIndex, modelIndex, colorIndex, previous: pose, current: pose,
-        speed: 0, length: 4.2, edgeId: "a", distance: 0,
-      }], 0);
-      await vi.waitFor(() => expect(loader).toHaveBeenCalledTimes(colorIndex + 1));
-      const options = loader.mock.calls[colorIndex]![0];
-      expect(options.url).toContain(`${name}.glb`);
-      const expected = Cesium.Color.fromCssColorString(
-        ["#ffdb00", "#ff2020", "#1677ff"][colorIndex % 3]!,
-      );
-      expect(options.customShader!.uniforms.u_bodyColor!.value).toEqual(
-        new Cesium.Cartesian3(expected.red, expected.green, expected.blue),
-      );
-    }
+    renderer.update([{
+      id: 0, modelIndex, colorIndex: 0, previous: pose, current: pose,
+      speed: 0, length: 4.2, edgeId: "a", distance: 0,
+    }], 0);
+    await vi.waitFor(() => expect(loader).toHaveBeenCalledTimes(1));
+    const options = loader.mock.calls[0]![0];
+    expect(options.url).toContain(`models/traffic/realistic/${name}.glb`);
+    expect(options.upAxis).toBe(Cesium.Axis.Y);
+    expect(options.forwardAxis).toBe(Cesium.Axis.Z);
+    expect(options.scale).toBeGreaterThan(2);
   } finally {
     renderer.dispose();
     loader.mockRestore();
@@ -81,12 +80,8 @@ it("uses current scene exposure for loaded and late-loading cars", async () => {
       speed: 0, length: 4.343, edgeId: "a", distance: 0,
     }], 0);
     const options = loader.mock.calls[0]![0];
-    expect(options.url).toContain("audi-a3.glb");
+    expect(options.url).toContain("models/traffic/realistic/");
     const shader = options.customShader!;
-    const paint = Cesium.Color.fromCssColorString("#b93832");
-    expect(shader.uniforms.u_bodyColor!.value).toEqual(
-      new Cesium.Cartesian3(paint.red, paint.green, paint.blue),
-    );
     expect(shader.uniforms.u_environmentExposure!.value).toBe(0.025);
     renderer.setEnvironmentExposure(0.4);
     resolve({ destroy: vi.fn() } as unknown as Cesium.Model);
@@ -133,7 +128,7 @@ it("discards an asset that finishes loading after disposal", async () => {
   const pose = { position: { x: 0, y: 0, z: 0 }, heading: 0, pitch: 0 };
   const frame: VehicleFrame = {
     id: 0,
-    modelIndex: 0,
+    modelIndex: 5,
     colorIndex: 0,
     previous: pose,
     current: pose,
@@ -173,7 +168,7 @@ it("does not retry failed models every render frame", async () => {
   const pose = { position: { x: 0, y: 0, z: 0 }, heading: 0, pitch: 0 };
   const frame: VehicleFrame = {
     id: 0,
-    modelIndex: 0,
+    modelIndex: 5,
     colorIndex: 0,
     previous: pose,
     current: pose,
@@ -214,7 +209,7 @@ it("does not publish a model that finishes loading during pause", async () => {
   const pose = { position: { x: 100, y: 100, z: 0 }, heading: 0, pitch: 0 };
   const frame: VehicleFrame = {
     id: 0,
-    modelIndex: 0,
+    modelIndex: 5,
     colorIndex: 0,
     previous: pose,
     current: pose,

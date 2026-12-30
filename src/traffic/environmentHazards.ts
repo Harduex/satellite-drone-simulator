@@ -19,21 +19,23 @@ export function computeVehicleHazardDistance(
   const bumper = carLength / 2;
   let min = Infinity;
 
-  const checkPoint = (p: Point3): void => {
+  const checkPoint = (p: Point3, isDrone: boolean): void => {
     const dx = p.x - carPos.x;
     const dy = p.y - carPos.y;
     const dz = Math.abs(p.z - carPos.z);
     if (dz > 3.2) return;
     const fwd = dx * sinH + dy * cosH - bumper;
-    if (fwd < 0.5 || fwd > 11) return;
+    const fwdMax = isDrone ? 11 : 9;
+    if (fwd < 0.5 || fwd > fwdMax) return;
     const lat = Math.abs(dx * cosH - dy * sinH);
-    if (lat <= 2.2 && fwd < min) min = fwd;
+    const latMax = isDrone ? 1.8 : 1.1;
+    if (lat <= latMax && fwd < min) min = fwd;
   };
 
   for (let i = 0; i < pedestrians.length; i++) {
-    checkPoint(pedestrians[i]!);
+    checkPoint(pedestrians[i]!, false);
   }
-  if (dronePos) checkPoint(dronePos);
+  if (dronePos) checkPoint(dronePos, true);
   return min;
 }
 
@@ -43,14 +45,14 @@ export function findOncomingVehicleHeading(
 ): number | null {
   for (let i = 0; i < vehicles.length; i++) {
     const v = vehicles[i]!;
-    if (v.speed <= 0.8) continue;
+    if (v.speed <= 1.2) continue;
     const dx = pedPos.x - v.position.x;
     const dy = pedPos.y - v.position.y;
     const dz = Math.abs(pedPos.z - v.position.z);
     if (dz > 3.5) continue;
     const fwd = dx * Math.sin(v.heading) + dy * Math.cos(v.heading);
     const lat = Math.abs(dx * Math.cos(v.heading) - dy * Math.sin(v.heading));
-    if (fwd >= v.length / 2 && fwd <= 11 && lat <= 2.6) {
+    if (fwd >= v.length / 2 && fwd <= 11 && lat <= 1.5) {
       return Math.atan2(v.position.x - pedPos.x, v.position.y - pedPos.y);
     }
   }

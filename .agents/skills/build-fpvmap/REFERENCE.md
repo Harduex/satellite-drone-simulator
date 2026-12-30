@@ -66,6 +66,7 @@
 - **`emitCollision`:** Exports `collision.glb` (geometry only, zero textures/materials!) so `MeshCollider` covers every chunk with fast load time and minimal archive overhead. Avoid short unanchored substrings in `collisionExcludePatterns` (e.g. bare `"veg"` can accidentally strip road/ground meshes whose names contain those letters); prefer anchored or specific patterns such as `"^veg[_\\d]"` or `"vegetat"`.
 - **`maxTextureDim`:** Downscales oversized textures inside Blender before GLB export to stay under GPU `maxTextureDimension2D` and the `512 MiB` archive cap.
 - **`embedRecipe`:** Copies `recipe.json` into the `.fpvmap` archive (ignored by the runtime parser) so any generated map remains self-describing and re-editable.
+- **`extract-life-layers.mjs`:** Slices each road/walkway mesh along its principal axis into multi-point median centerlines (so curved ramps and S-bends stay on asphalt instead of cutting chords across embankments), skips `--auto-sidewalks` on motorways/freeways/bridges/ramps (avoiding highway median pedestrians), and defaults to a tight `10 m` stitch radius with `2.5 m` elevation tolerance so overpass/underpass decks do not snap together.
 
 ## Blender 5.0 Notes
 

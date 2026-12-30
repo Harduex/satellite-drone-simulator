@@ -29,6 +29,8 @@ interface Car extends VehicleFrame {
   next: string | null;
   entry: string | null;
   waiting: number;
+  hazardBlocked: number;
+  hazardBypass: number;
 }
 export class TrafficSimulation {
   private graph: RoadGraph = { edges: new Map() };
@@ -237,6 +239,8 @@ export class TrafficSimulation {
       next: null,
       entry: null,
       waiting: 0,
+      hazardBlocked: 0,
+      hazardBypass: 0,
       previous: {
         position: { ...pose.position },
         heading: pose.heading,
@@ -355,7 +359,10 @@ export class TrafficSimulation {
       // Fast cars must see far enough to stop before hazards across short road segments.
       const lookahead = Math.max(150, car.speed * car.speed / 10 + car.speed * dt + 12);
       let available = this.leaderGap(car, edge, lookahead);
-      if (this.droneHazard !== null || this.pedestrianHazards.length > 0) {
+      let blockedByExternalHazard = false;
+      if ((car.hazardBypass ?? 0) > 0) {
+        car.hazardBypass = Math.max(0, (car.hazardBypass ?? 0) - dt);
+      } else if (this.droneHazard !== null || this.pedestrianHazards.length > 0) {
         const hazardGap = computeVehicleHazardDistance(
           car.current.position,
           car.current.heading,
@@ -364,7 +371,11 @@ export class TrafficSimulation {
           this.pedestrianHazards,
         );
         if (hazardGap < Infinity) {
-          available = Math.min(available, Math.max(0, hazardGap));
+          const clampedHazard = Math.max(0, hazardGap);
+          if (clampedHazard < available) {
+            available = clampedHazard;
+            blockedByExternalHazard = true;
+          }
         }
       }
       const remaining = edge.length - car.distance;
@@ -458,6 +469,23 @@ export class TrafficSimulation {
           else this.clearing.set(node, left);
         }
       car.waiting = advance < 0.01 ? car.waiting + dt : 0;
+      if (blockedByExternalHazard && advance < 0.05) {
+        car.hazardBlocked = (car.hazardBlocked ?? 0) + dt;
+        if (car.hazardBlocked >= 2.5) {
+          // Break pedestrian/drone deadlocks so vehicles never freeze indefinitely.
+          car.hazardBypass = 3.0;
+          car.hazardBlocked = 0;
+        }
+      } else if (!blockedByExternalHazard) {
+        car.hazardBlocked = 0;
+      }
+      // Break mutual junction deadlocks if both waiting cars have been frozen for > 10s.
+      if (car.waiting > 10 && contested && owner !== undefined && owner !== car.id) {
+        const ownerCar = this.cars.find((other) => other.id === owner);
+        if (!ownerCar || ownerCar.waiting > 10) {
+          this.release(edge.end);
+        }
+      }
       car.behaviorState = car.waiting > 0.3
         ? "wait"
         : target < car.speed - 0.5

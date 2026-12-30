@@ -36,9 +36,9 @@ blender --background --factory-startup --python scripts/generate-traffic-cars.py
 
 Add `--source-directory <directory>` to save editable Blender files. Use `--models sports-wedge sports-berlinetta sports-turbo` to generate only the sports cars. The generator validates triangle/material counts, nonzero triangle areas, exported bounds and neutral body vertex colors. Body paint uses zero metalness so the runtime magenta marker remains intact in Cesium's diffuse material stage. The runtime model names and following lengths share one manifest in `src/traffic/TrafficConfig.ts`.
 
-## Realistic `.fpvmap` vehicles
+## Realistic vehicles (Google 3D Tiles & `.fpvmap`)
 
-`.fpvmap` living worlds load the nine textured PBR vehicles under `realistic/` from [mintdotgg/free-3d-models](https://github.com/mintdotgg/free-3d-models), released under [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) (copy retained in `realistic/LICENSE-CC0.md`). All nine assets are upright (`+Y` up), `+Z`-forward, single-mesh GLBs with embedded JPEG PBR textures (no Draco/Meshopt/WebP extensions required). Runtime metadata and target lengths are defined in `src/world/fpvmap/realisticCars.ts`; Google 3D Tiles mode continues to use the magenta-masked models above.
+Both Google 3D Tiles mode (`TrafficRenderer`) and `.fpvmap` living worlds (`FpvMapLivingWorld`) load the nine textured PBR vehicles under `realistic/` from [mintdotgg/free-3d-models](https://github.com/mintdotgg/free-3d-models), released under [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) (copy retained in `realistic/LICENSE-CC0.md`). All nine assets are upright (`+Y` up), `+Z`-forward, single-mesh GLBs with embedded JPEG PBR textures (no Draco/Meshopt/WebP extensions required). Runtime metadata, native bounds, and target lengths are defined in `src/world/fpvmap/realisticCars.ts`.
 
 | Asset | Target length | Category |
 | --- | --- | --- |

@@ -24,12 +24,12 @@ function parseArgs(argv) {
   const args = {
     glb: 'collision.glb',
     autoSidewalks: false,
-    sidewalkOffset: 5.5,
+    sidewalkOffset: 5.2,
     maxRoads: 600,
     maxPaths: 800,
     minLength: 10,
     maxLength: 260,
-    stitchRadius: 22,
+    stitchRadius: 10,
   };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -129,6 +129,49 @@ function buildWorldMatrices(gltf) {
   return cache;
 }
 
+function median(arr) {
+  const sorted = arr.slice().sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length * 0.5)];
+}
+
+function simplifyPolyline(points, tol = 0.45) {
+  if (points.length <= 2) return points;
+  const kept = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const prev = kept[kept.length - 1];
+    const curr = points[i];
+    const next = points[i + 1];
+    const vx = next[0] - prev[0];
+    const vz = next[2] - prev[2];
+    const len = Math.hypot(vx, vz) || 1;
+    const dist = Math.abs((curr[0] - prev[0]) * vz - (curr[2] - prev[2]) * vx) / len;
+    const dy = Math.abs(curr[1] - (prev[1] + next[1]) * 0.5);
+    if (dist > tol || dy > 0.35) kept.push(curr);
+  }
+  kept.push(points[points.length - 1]);
+  return kept;
+}
+
+function offsetPolyline(points, offset, yLift = 0.12) {
+  const out = [];
+  for (let i = 0; i < points.length; i++) {
+    const prev = points[Math.max(0, i - 1)];
+    const next = points[Math.min(points.length - 1, i + 1)];
+    const vx = next[0] - prev[0];
+    const vz = next[2] - prev[2];
+    const len = Math.hypot(vx, vz) || 1;
+    const nx = -vz / len;
+    const nz = vx / len;
+    const p = points[i];
+    out.push([
+      +(p[0] + nx * offset).toFixed(2),
+      +(p[1] + yLift).toFixed(2),
+      +(p[2] + nz * offset).toFixed(2),
+    ]);
+  }
+  return out;
+}
+
 function extractSegmentFromNode(gltf, bin, node, mat, minLen, maxLen) {
   const mesh = gltf.meshes?.[node.mesh];
   if (!mesh) return null;
@@ -142,7 +185,7 @@ function extractSegmentFromNode(gltf, bin, node, mat, minLen, maxLen) {
     const pos = readAccessorPositions(gltf, bin, posIdx);
     if (!pos) continue;
     const count = pos.length / 3;
-    const step = count > 240 ? Math.ceil(count / 240) : 1;
+    const step = count > 600 ? Math.ceil(count / 600) : 1;
     for (let i = 0; i < count; i += step) {
       const lx = pos[i * 3], ly = pos[i * 3 + 1], lz = pos[i * 3 + 2];
       const wx = mat[0] * lx + mat[4] * ly + mat[8] * lz + mat[12];
@@ -172,28 +215,81 @@ function extractSegmentFromNode(gltf, bin, node, mat, minLen, maxLen) {
   const angle = 0.5 * Math.atan2(2 * cxz, cxx - czz);
   const dx = Math.cos(angle);
   const dz = Math.sin(angle);
+  const nx = -dz;
+  const nz = dx;
 
   let minT = Infinity, maxT = -Infinity;
+  let minS = Infinity, maxS = -Infinity;
+  const ts = new Float64Array(xs.length);
+  const ss = new Float64Array(xs.length);
   for (let i = 0; i < xs.length; i++) {
-    const t = (xs[i] - mx) * dx + (zs[i] - mz) * dz;
+    const rx = xs[i] - mx;
+    const rz = zs[i] - mz;
+    const t = rx * dx + rz * dz;
+    const s = rx * nx + rz * nz;
+    ts[i] = t;
+    ss[i] = s;
     if (t < minT) minT = t;
     if (t > maxT) maxT = t;
+    if (s < minS) minS = s;
+    if (s > maxS) maxS = s;
   }
   const length = maxT - minT;
+  const width = maxS - minS;
   if (!Number.isFinite(length) || length < minLen || length > maxLen) return null;
+  // Reject huge square terrain/plaza chunks that are not linear road strips.
+  if (width > 34 && width > length * 0.72) return null;
 
-  // Use median Y to sit flush on the deck surface even with curbs/guardrails.
-  ys.sort((a, b) => a - b);
-  const surfY = ys[Math.floor(ys.length * 0.5)];
-  const p0 = [+(mx + dx * minT).toFixed(2), +surfY.toFixed(2), +(mz + dz * minT).toFixed(2)];
-  const p1 = [+(mx + dx * maxT).toFixed(2), +surfY.toFixed(2), +(mz + dz * maxT).toFixed(2)];
-  return { p0, p1, dx, dz, y: surfY, length };
+  // Slice along the principal axis into local bins so curved ramps and S-bends
+  // follow the actual road surface instead of cutting a straight chord across grass.
+  const binCount = Math.max(2, Math.min(12, Math.round(length / 16) + 1));
+  const bins = Array.from({ length: binCount }, () => ({ t: [], s: [], y: [] }));
+  for (let i = 0; i < xs.length; i++) {
+    const idx = Math.min(binCount - 1, Math.max(0, Math.floor(((ts[i] - minT) / length) * binCount)));
+    bins[idx].t.push(ts[i]);
+    bins[idx].s.push(ss[i]);
+    bins[idx].y.push(ys[i]);
+  }
+
+  const rawPoints = [];
+  for (let b = 0; b < binCount; b++) {
+    const binData = bins[b];
+    if (binData.s.length < 2) continue;
+    const tVal = b === 0
+      ? Math.min(...binData.t)
+      : b === binCount - 1
+        ? Math.max(...binData.t)
+        : median(binData.t);
+    const sVal = median(binData.s);
+    const yVal = median(binData.y);
+    rawPoints.push([
+      +(mx + dx * tVal + nx * sVal).toFixed(2),
+      +yVal.toFixed(2),
+      +(mz + dz * tVal + nz * sVal).toFixed(2),
+    ]);
+  }
+
+  if (rawPoints.length < 2) {
+    const surfY = median(ys);
+    rawPoints.length = 0;
+    rawPoints.push(
+      [+(mx + dx * minT).toFixed(2), +surfY.toFixed(2), +(mz + dz * minT).toFixed(2)],
+      [+(mx + dx * maxT).toFixed(2), +surfY.toFixed(2), +(mz + dz * maxT).toFixed(2)],
+    );
+  }
+
+  const points = simplifyPolyline(rawPoints);
+  return { points, dx, dz, length };
 }
 
 function classifyRoad(name) {
   if (/(freeway|fwy|highway|hwy|interchange)/i.test(name)) return 'motorway';
   if (/(avenue|blvd|bridge|brig)/i.test(name)) return 'primary';
   return 'secondary';
+}
+
+function shouldSkipAutoSidewalks(name, roadClass) {
+  return roadClass === 'motorway' || /(freeway|fwy|highway|hwy|interchange|bridge|brig|ramp)/i.test(name);
 }
 
 /**
@@ -209,7 +305,7 @@ function stitchEndpoints(segments, radius) {
       const c = clusters[i];
       const dx = pt[0] - c.x;
       const dz = pt[2] - c.z;
-      if (dx * dx + dz * dz <= rSq && Math.abs(pt[1] - c.y) <= 6) {
+      if (dx * dx + dz * dz <= rSq && Math.abs(pt[1] - c.y) <= 2.5) {
         c.sx += pt[0]; c.sy += pt[1]; c.sz += pt[2]; c.n++;
         c.x = c.sx / c.n; c.y = c.sy / c.n; c.z = c.sz / c.n;
         return c;
@@ -262,34 +358,27 @@ function main() {
     if (!seg) continue;
 
     if (isRoad && roads.length < args.maxRoads) {
+      const roadClass = classifyRoad(node.name);
       roads.push({
         id: `rd_${roads.length}`,
-        points: [seg.p0, seg.p1],
-        roadClass: classifyRoad(node.name),
+        points: seg.points,
+        roadClass,
         oneway: 0,
       });
-      if (args.autoSidewalks && paths.length < args.maxPaths) {
-        const nx = -seg.dz;
-        const nz = seg.dx;
+      if (args.autoSidewalks && !shouldSkipAutoSidewalks(node.name, roadClass) && paths.length < args.maxPaths) {
         const off = args.sidewalkOffset;
         for (const side of [-1, 1]) {
           if (paths.length >= args.maxPaths) break;
           paths.push({
             id: `sw_${paths.length}`,
-            points: [
-              [+(seg.p0[0] + nx * off * side).toFixed(2), +(seg.p0[1] + 0.12).toFixed(2), +(seg.p0[2] + nz * off * side).toFixed(2)],
-              [+(seg.p1[0] + nx * off * side).toFixed(2), +(seg.p1[1] + 0.12).toFixed(2), +(seg.p1[2] + nz * off * side).toFixed(2)],
-            ],
+            points: offsetPolyline(seg.points, off * side, 0.12),
           });
         }
       }
     } else if (isPath && paths.length < args.maxPaths) {
       paths.push({
         id: `pw_${paths.length}`,
-        points: [
-          [seg.p0[0], +(seg.p0[1] + 0.1).toFixed(2), seg.p0[2]],
-          [seg.p1[0], +(seg.p1[1] + 0.1).toFixed(2), seg.p1[2]],
-        ],
+        points: seg.points.map(([x, y, z]) => [x, +(y + 0.1).toFixed(2), z]),
       });
     }
   }

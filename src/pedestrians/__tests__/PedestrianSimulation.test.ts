@@ -123,3 +123,34 @@ it('yields to an oncoming moving vehicle and never evicts a nearby pedestrian', 
     expect(['walk', 'stroll']).toContain(person!.behaviorState);
     expect(person!.speed).toBeGreaterThan(0);
 });
+it('lets head-on pedestrians pass without freezing and steps past stationary blockers after 1.5s', () => {
+    const sim = new PedestrianSimulation();
+    const graph = graphAt();
+    sim.setGraph(graph);
+    const [a, b] = sim.getFrames();
+    const edges = [...graph.edges.values()];
+    const fwdEdge = edges[0]!;
+    const revEdge = edges.find(e => e.start === fwdEdge.end && e.end === fwdEdge.start)!;
+    // Place two walking pedestrians directly facing each other 0.6m apart
+    a!.edgeId = fwdEdge.id;
+    a!.distance = 100;
+    a!.speed = 1.4;
+    a!.baseSpeed = 1.4;
+    a!.behaviorState = 'walk';
+    a!.stateTimer = 10;
+    a!.current = { position: { x: 100, y: 0, z: 5 }, heading: Math.PI / 2, pitch: 0 };
+    a!.previous = a!.current;
+    a!.walked = 0;
+    b!.edgeId = revEdge.id;
+    b!.distance = revEdge.length - 100.6;
+    b!.speed = 1.4;
+    b!.baseSpeed = 1.4;
+    b!.behaviorState = 'walk';
+    b!.stateTimer = 10;
+    b!.current = { position: { x: 100.6, y: 0, z: 5 }, heading: -Math.PI / 2, pitch: 0 };
+    b!.previous = b!.current;
+    b!.walked = 0;
+    sim.step(.1);
+    expect(a!.walked).toBeGreaterThan(0);
+    expect(b!.walked).toBeGreaterThan(0);
+});

@@ -430,7 +430,7 @@ export class FpvMapLivingWorld {
       radius: 350,
       maxCount: 45,
       spacing: 12,
-      curbOffset: 3.1,
+      curbOffset: 2.2,
       modelCount: REALISTIC_CARS.length,
     });
     // Prune only far-away parked cars (> 380m) so visible curb cars stay stable during flight.
@@ -672,27 +672,45 @@ export class FpvMapLivingWorld {
         if (this.parkedCarActors.has(key)) continue;
         const tpl = this.carTemplates.get(parked.modelIndex) ?? this.carTemplates.values().next().value;
         if (!tpl) break;
-        const groundZ = this.groundResolver.sampleGround(parked.pose.position.x, parked.pose.position.y, parked.pose.position.z);
+        const px = parked.pose.position.x;
+        const py = parked.pose.position.y;
+        const pz = parked.pose.position.z;
+        const h = parked.pose.heading;
+        const rightX = Math.cos(h);
+        const rightY = -Math.sin(h);
+        const groundZ = this.groundResolver.sampleGround(px, py, pz);
         if (groundZ === null) continue;
+        // Reject cliff/embankment spots where the curb or outer wheels drop off from the road deck.
+        const roadCenterZ = this.groundResolver.sampleGround(px - rightX * 2.2, py - rightY * 2.2, pz);
+        const outerTireZ = this.groundResolver.sampleGround(px + rightX * 0.9, py + rightY * 0.9, pz);
+        if (
+          roadCenterZ === null ||
+          outerTireZ === null ||
+          Math.abs(groundZ - roadCenterZ) > 0.5 ||
+          Math.abs(outerTireZ - groundZ) > 0.45
+        ) {
+          continue;
+        }
         const slopePitch = computeRoadSlopePitch(
           (sx, sy, mz) => this.groundResolver.sampleGround(sx, sy, mz - 3),
-          parked.pose.position.x,
-          parked.pose.position.y,
-          parked.pose.heading,
+          px,
+          py,
+          h,
           groundZ,
           1.8,
         );
+        if (Math.abs(slopePitch) > 0.22) continue;
         const clone = tpl.scene.clone(true);
-        enuToThreeVec3({ x: parked.pose.position.x, y: parked.pose.position.y, z: groundZ }, this.scratchThree);
+        enuToThreeVec3({ x: px, y: py, z: groundZ }, this.scratchThree);
         clone.position.set(this.scratchThree.x, this.scratchThree.y + 0.03, this.scratchThree.z);
-        clone.rotation.set(-slopePitch, Math.PI - parked.pose.heading, 0, 'YXZ');
+        clone.rotation.set(-slopePitch, Math.PI - h, 0, 'YXZ');
         this.root.add(clone);
         this.parkedCarActors.set(key, {
           root: clone,
           templateIndex: parked.modelIndex,
           ground: { lastGroundZ: groundZ, smoothedZ: groundZ, missingSec: 0 },
-          anchorX: parked.pose.position.x,
-          anchorY: parked.pose.position.y,
+          anchorX: px,
+          anchorY: py,
         });
       }
     }
