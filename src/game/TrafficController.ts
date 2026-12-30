@@ -37,9 +37,68 @@ interface TrafficOptions {
   readPedestrianPositions?: () => readonly Point3[];
   timings?: PerformanceTimings;
 }
+export interface CameraVisibilityFilter {
+  refresh(): void;
+  isVisible(point: Point3): boolean;
+}
+
+/**
+ * Fast CPU horizontal frustum filter so Cesium scene.sampleHeight() focuses on
+ * roads/walkways near or ahead of the camera instead of wasting GPU picks behind it.
+ * Uses horizontal 2D direction (independent of uninitialized z=0 road elevation).
+ */
+export function createCameraVisibilityFilter(
+  viewer: Cesium.Viewer,
+  _enuFrame: Cesium.Matrix4,
+  inverseEnu: Cesium.Matrix4,
+  maxRange: number,
+): CameraVisibilityFilter {
+  const maxRangeSq = maxRange * maxRange;
+  let active = false;
+  let camX = 0;
+  let camY = 0;
+  let fwdX = 0;
+  let fwdY = 1;
+  const scratchAhead = new Cesium.Cartesian3();
+
+  return {
+    refresh(): void {
+      const scene = viewer.scene;
+      const camera = viewer.camera ?? scene?.camera;
+      if (!camera?.positionWC || !camera?.directionWC) {
+        active = false;
+        return;
+      }
+      const camEnu = ecefToEnu(camera.positionWC, inverseEnu);
+      Cesium.Cartesian3.add(camera.positionWC, camera.directionWC, scratchAhead);
+      const aheadEnu = ecefToEnu(scratchAhead, inverseEnu);
+      const fx = aheadEnu.x - camEnu.x;
+      const fy = aheadEnu.y - camEnu.y;
+      const fLen = Math.hypot(fx, fy);
+      camX = camEnu.x;
+      camY = camEnu.y;
+      fwdX = fLen > 1e-4 ? fx / fLen : 0;
+      fwdY = fLen > 1e-4 ? fy / fLen : 1;
+      active = true;
+    },
+    isVisible(point: Point3): boolean {
+      if (!active) return true;
+      const dx = point.x - camX;
+      const dy = point.y - camY;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > maxRangeSq) return false;
+      // Always allow sampling immediately around the drone (<= 45m), or inside the forward camera cone.
+      if (distSq <= 45 * 45) return true;
+      const dot = (dx * fwdX + dy * fwdY) / Math.sqrt(distSq);
+      return dot >= 0.15;
+    },
+  };
+}
+
 export class TrafficController {
   private source: RoadSource;
   private surface: TrafficSurface;
+  private visibility: CameraVisibilityFilter;
   private renderer: TrafficRenderer | null = null;
   private simulation = new TrafficSimulation();
   private inverse: Cesium.Matrix4;
@@ -84,7 +143,13 @@ export class TrafficController {
         this.inverse,
       ),
     );
-    this.surface = new TrafficSurface((point) => this.sample(point));
+    this.visibility = createCameraVisibilityFilter(options.viewer, options.enuFrame, this.inverse, 380);
+    this.surface = new TrafficSurface(
+      (point) => this.sample(point),
+      undefined,
+      { samples: TRAFFIC.surfaceSamples, ms: 4, spacing: 45, lateral: 6 },
+      (point) => this.visibility.isVisible(point),
+    );
   }
   private sample(point: Point3): number | undefined {
     const scene = this.options.viewer.scene;
@@ -207,7 +272,7 @@ export class TrafficController {
     }
     this.simulation.setGraph(keepSurface ? validated : { edges: new Map() });
     this.simulation.reset(this.options.spawn);
-    this.seeded = validated.edges.size >= 3;
+    this.seeded = validated.edges.size >= 1;
     this.renderer?.dispose();
     this.renderer = null;
     if (this.enabled && !this.paused)
@@ -236,13 +301,11 @@ export class TrafficController {
         enuToEcef(center, this.options.enuFrame),
       );
       try {
-        const segments = await this.source.loadTiles(
-          selectCoverageTiles({
-            longitude: Cesium.Math.toDegrees(carto.longitude),
-            latitude: Cesium.Math.toDegrees(carto.latitude),
-          }),
-          controller.signal,
-        );
+        const keys = selectCoverageTiles({
+          longitude: Cesium.Math.toDegrees(carto.longitude),
+          latitude: Cesium.Math.toDegrees(carto.latitude),
+        }).slice(0, 4);
+        const segments = await this.source.loadTiles(keys, controller.signal);
         if (
           this.disposed ||
           this.paused ||
@@ -288,7 +351,7 @@ export class TrafficController {
       this.simulation.setGraph(validated);
       this.surfaceVersion = this.surface.version;
       this.lastGraphUpdate = now;
-      if (!this.seeded && validated.edges.size >= 3) {
+      if (!this.seeded && validated.edges.size >= 1) {
         this.simulation.reset(position);
         this.seeded = true;
       }
@@ -344,6 +407,7 @@ export class TrafficController {
   prepareSurfaces(allowQuery: () => boolean): void {
     if (this.disposed || this.paused || !this.enabled) return;
     const start = this.options.timings?.begin() ?? 0;
+    this.visibility.refresh();
     this.surface.processFrame(this.options.readDronePosition(), allowQuery);
     this.options.timings?.end('trafficSurface', start);
   }

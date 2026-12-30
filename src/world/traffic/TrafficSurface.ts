@@ -24,6 +24,7 @@ export class TrafficSurface<E extends SurfaceEdge = RoadEdge> {
     private sample: (point: Point3) => number | undefined,
     private now: () => number = () => performance.now(),
     private limits = { samples: TRAFFIC.surfaceSamples as number, ms: TRAFFIC.surfaceMs as number, spacing: 25, lateral: 6 },
+    private isVisible?: (point: Point3) => boolean,
   ) {}
   get pending(): number {
     return this.queue.length;
@@ -86,7 +87,7 @@ export class TrafficSurface<E extends SurfaceEdge = RoadEdge> {
     if (
       center &&
       (!this.priorityCenter ||
-        Math.hypot(center.x - this.priorityCenter.x, center.y - this.priorityCenter.y) >= 50)
+        Math.hypot(center.x - this.priorityCenter.x, center.y - this.priorityCenter.y) >= 35)
     ) {
       this.priorityCenter = { ...center };
       const distance = (job: SurfaceJob<E>) => {
@@ -98,6 +99,7 @@ export class TrafficSurface<E extends SurfaceEdge = RoadEdge> {
     }
     if (start < this.nextReadyAt) return;
     let skipped = 0;
+    let deferredCount = 0;
     let earliestRetry = Infinity;
     while (
       this.queue.length &&
@@ -110,10 +112,16 @@ export class TrafficSurface<E extends SurfaceEdge = RoadEdge> {
         earliestRetry = Math.min(earliestRetry, job.readyAt);
         this.cursor = (this.cursor + 1) % this.queue.length;
         skipped++;
+        deferredCount++;
+        continue;
+      }
+      const point = job.points[job.index]!;
+      if (this.isVisible && !this.isVisible(point)) {
+        this.cursor = (this.cursor + 1) % this.queue.length;
+        skipped++;
         continue;
       }
       skipped = 0;
-      const point = job.points[job.index]!;
       const a = job.points[0]!,
         b = job.points.at(-1)!;
       const length = Math.hypot(b.x - a.x, b.y - a.y);
@@ -139,10 +147,11 @@ export class TrafficSurface<E extends SurfaceEdge = RoadEdge> {
       job.attempts = 0;
       if (job.probe === 0) point.z = height;
       else job.lateral.push(height);
+      const midIndex = Math.floor(job.points.length / 2);
       const checkLateral =
         !job.edge.bridge &&
         this.limits.lateral > 0 &&
-        (job.index === 0 || job.index === job.points.length - 1 || job.index % 2 === 0);
+        job.index === midIndex;
       if (checkLateral && job.probe < 2) {
         job.probe++;
         continue;
@@ -189,7 +198,7 @@ export class TrafficSurface<E extends SurfaceEdge = RoadEdge> {
         this.version++;
       }
     }
-    this.nextReadyAt = skipped === this.queue.length ? earliestRetry : 0;
+    this.nextReadyAt = deferredCount === this.queue.length && this.queue.length > 0 ? earliestRetry : 0;
     this.sampleMs = this.now() - start;
   }
   private removeCurrentJob(): void {

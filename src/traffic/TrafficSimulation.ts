@@ -165,7 +165,8 @@ export class TrafficSimulation {
     let edge: RoadEdge | undefined;
     let distance = 0;
     let pose = { position: { x: 0, y: 0, z: 0 }, heading: 0, pitch: 0 };
-    const picks = preferDistant ? 4 : 1;
+    const enforceDistance = preferDistant && this.cars.length >= 8;
+    const picks = enforceDistance ? 4 : 1;
     for (let attempt = 0; attempt < picks; attempt++) {
       const weight = this.random() * this.spawnWeight;
       const cand = edges.find(item => item.cumulativeWeight > weight)!.edge;
@@ -174,7 +175,7 @@ export class TrafficSimulation {
       edge = cand;
       distance = candDist;
       pose = candPose;
-      if (!preferDistant || Math.hypot(candPose.position.x - this.center.x, candPose.position.y - this.center.y) >= 35) {
+      if (!enforceDistance || Math.hypot(candPose.position.x - this.center.x, candPose.position.y - this.center.y) >= 35) {
         break;
       }
     }

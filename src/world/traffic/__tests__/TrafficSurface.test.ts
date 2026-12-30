@@ -270,3 +270,36 @@ it("rejects a rooftop ridge above the neighboring ordinary-road surface", () => 
   expect(surface.getValidatedGraph().edges.size).toBe(0);
   expect(surface.rejectedRoads).toBe(1);
 });
+it("skips off-screen roads without wasting sampleHeight calls and validates visible roads immediately", () => {
+  const graph = buildRoadGraph([
+    {
+      id: "behind",
+      roadClass: "primary",
+      oneway: 1,
+      bridge: false,
+      layer: 0,
+      points: [{ x: 0, y: -20, z: 0 }, { x: 0, y: -70, z: 0 }],
+    },
+    {
+      id: "ahead",
+      roadClass: "primary",
+      oneway: 1,
+      bridge: false,
+      layer: 0,
+      points: [{ x: 0, y: 40, z: 0 }, { x: 0, y: 90, z: 0 }],
+    },
+  ], { x: 0, y: 0, z: 0 });
+  const sampledY: number[] = [];
+  const surface = new TrafficSurface(
+    (p) => { sampledY.push(p.y); return 0; },
+    () => 0,
+    { samples: 8, ms: 4, spacing: 50, lateral: 0 },
+    (p) => p.y > 0, // Only roads ahead (+Y) are in camera view
+  );
+  surface.prepare(graph);
+  surface.processFrame({ x: 0, y: 0, z: 20 });
+  // Must NOT waste any sampleHeight call on the behind (-Y) road, and must validate the ahead (+Y) road immediately!
+  expect(sampledY.every((y) => y > 0)).toBe(true);
+  expect(surface.getValidatedGraph().edges.size).toBe(1);
+  expect([...surface.getValidatedGraph().edges.values()][0]!.points[0]!.y).toBe(40);
+});

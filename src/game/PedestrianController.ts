@@ -1,7 +1,7 @@
 import * as Cesium from 'cesium';
 import { ecefToEnu, enuToEcef } from '../world/CoordUtils';
 import { RoadSource, selectCoverageTiles } from '../traffic/RoadSource';
-import { advanceTrafficTime } from './TrafficController';
+import { advanceTrafficTime, createCameraVisibilityFilter, type CameraVisibilityFilter } from './TrafficController';
 import { TrafficSurface } from '../world/traffic/TrafficSurface';
 import { decodePedestrianTile } from '../pedestrians/PedestrianSource';
 import { buildPedestrianGraph } from '../pedestrians/PedestrianGraph';
@@ -28,6 +28,7 @@ interface PedestrianOptions {
 export class PedestrianController {
     private source: RoadSource<WalkingPath>;
     private surface: TrafficSurface<WalkingEdge>;
+    private visibility: CameraVisibilityFilter;
     private renderer: PedestrianRenderer | null = null;
     private simulation = new PedestrianSimulation();
     private inverse: Cesium.Matrix4;
@@ -56,7 +57,13 @@ export class PedestrianController {
         this.inverse = Cesium.Matrix4.inverseTransformation(options.enuFrame, new Cesium.Matrix4());
         const origin = Cesium.Cartographic.fromCartesian(Cesium.Matrix4.getTranslation(options.enuFrame, new Cesium.Cartesian3()));
         this.source = new RoadSource<WalkingPath>(point => ecefToEnu(Cesium.Cartesian3.fromDegrees(point.longitude, point.latitude, origin.height), this.inverse), undefined, { ...PEDESTRIANS, decode: decodePedestrianTile });
-        this.surface = new TrafficSurface<WalkingEdge>(point => this.sample(point), undefined, { samples: PEDESTRIANS.surfaceSamples, ms: PEDESTRIANS.surfaceMs, spacing: 20, lateral: 0 });
+        this.visibility = createCameraVisibilityFilter(options.viewer, options.enuFrame, this.inverse, 240);
+        this.surface = new TrafficSurface<WalkingEdge>(
+            point => this.sample(point),
+            undefined,
+            { samples: PEDESTRIANS.surfaceSamples, ms: 4, spacing: 35, lateral: 0 },
+            point => this.visibility.isVisible(point),
+        );
     }
     private sample(point: Point3): number | undefined {
         const scene = this.options.viewer.scene;
@@ -153,7 +160,8 @@ export class PedestrianController {
                 return;
             const carto = Cesium.Cartographic.fromCartesian(enuToEcef(center, this.options.enuFrame));
             try {
-                const paths = await this.source.loadTiles(selectCoverageTiles({ longitude: Cesium.Math.toDegrees(carto.longitude), latitude: Cesium.Math.toDegrees(carto.latitude) }, PEDESTRIANS), abort.signal);
+                const keys = selectCoverageTiles({ longitude: Cesium.Math.toDegrees(carto.longitude), latitude: Cesium.Math.toDegrees(carto.latitude) }, PEDESTRIANS).slice(0, 4);
+                const paths = await this.source.loadTiles(keys, abort.signal);
                 if (this.disposed || this.paused || !this.enabled || generation !== this.generation)
                     return;
                 const graphStart = this.options.timings?.begin() ?? 0;
@@ -209,6 +217,7 @@ export class PedestrianController {
     prepareSurfaces(allowQuery: () => boolean): void {
         if (this.disposed || this.paused || !this.enabled) return;
         const start = this.options.timings?.begin() ?? 0;
+        this.visibility.refresh();
         this.surface.processFrame(this.options.readDronePosition(), allowQuery);
         this.options.timings?.end('pedestrianSurface', start);
     }

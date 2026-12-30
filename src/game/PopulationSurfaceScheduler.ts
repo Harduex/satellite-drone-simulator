@@ -3,7 +3,7 @@ import type { PerformanceTimings } from './PerformanceTimings';
 
 type PrepareSurfaces = (allowQuery: () => boolean) => void;
 const OPTIONAL_SLICE_MS = 2;
-const BOOTSTRAP_SLICE_MS = 6;
+const BOOTSTRAP_SLICE_MS = 10;
 const UPDATE_DEADLINE_MS = 24;
 const MAX_QUERIES = 2;
 const BOOTSTRAP_MAX_QUERIES = 4;
