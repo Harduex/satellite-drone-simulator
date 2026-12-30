@@ -430,7 +430,12 @@ export class FpvMapWorldBackend implements IWorldBackend {
         { x: firstSpawn.position[0], y: firstSpawn.position[1], z: firstSpawn.position[2] },
         { x: 0, y: 0, z: 0 },
       );
-      const livingWorld = new FpvMapLivingWorld(scene, parsed, initialSpawnEnu);
+      const livingWorld = new FpvMapLivingWorld(
+        scene,
+        parsed,
+        initialSpawnEnu,
+        (x, y, maxZ) => collider.sampleGroundHeight(x, y, maxZ),
+      );
 
       return new FpvMapWorldBackend({
         parsed,

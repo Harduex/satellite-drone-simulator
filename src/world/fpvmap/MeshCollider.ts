@@ -263,7 +263,7 @@ export class MeshCollider {
     return this.stamp;
   }
 
-  private sampleGroundHeight(x: number, y: number, maxZ: number): number | null {
+  sampleGroundHeight(x: number, y: number, maxZ: number): number | null {
     const ix = Math.floor(x * this.invCell);
     const iy = Math.floor(y * this.invCell);
     const col = this.grid2.get(cellKey2(ix, iy));

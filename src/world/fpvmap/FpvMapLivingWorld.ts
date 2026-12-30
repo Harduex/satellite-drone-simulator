@@ -293,6 +293,7 @@ export class FpvMapLivingWorld {
     private readonly scene: THREE.Scene,
     parsed: ParsedFpvMap,
     initialCenterEnu: Point3,
+    private readonly sampleSurfaceHeight?: (x: number, y: number, maxZ: number) => number | null,
   ) {
     this.root.name = 'FpvMapLivingWorld';
     this.scene.add(this.root);
@@ -430,6 +431,22 @@ export class FpvMapLivingWorld {
     });
   }
 
+  private groundCache = new Map<string, number | null>();
+
+  private resolveActorGround(x: number, y: number, hintZ: number): number | null {
+    if (!this.sampleSurfaceHeight) return hintZ;
+    const key = `${Math.round(x)}:${Math.round(y)}`;
+    let hit = this.groundCache.get(key);
+    if (hit === undefined) {
+      hit = this.sampleSurfaceHeight(x, y, hintZ + 3.0);
+      if (this.groundCache.size > 4000) this.groundCache.clear();
+      this.groundCache.set(key, hit);
+    }
+    if (hit === null) return null;
+    if (Math.abs(hit - hintZ) > 12) return null;
+    return hit;
+  }
+
   private clearActors(map: Map<number, ActiveActor>): void {
     for (const actor of map.values()) {
       actor.mixer?.stopAllAction();
@@ -500,8 +517,14 @@ export class FpvMapLivingWorld {
           this.carActors.set(f.id, actor);
         }
         const pose = interpolatePose(f.previous, f.current, alpha);
-        enuToThreeVec3(pose.position, this.scratchThree);
-        actor.root.position.set(this.scratchThree.x, this.scratchThree.y + 0.04, this.scratchThree.z);
+        const groundZ = this.resolveActorGround(pose.position.x, pose.position.y, pose.position.z);
+        if (groundZ === null) {
+          actor.root.visible = false;
+          continue;
+        }
+        actor.root.visible = true;
+        enuToThreeVec3({ x: pose.position.x, y: pose.position.y, z: groundZ }, this.scratchThree);
+        actor.root.position.set(this.scratchThree.x, this.scratchThree.y + 0.03, this.scratchThree.z);
         actor.root.rotation.set(0, Math.PI - pose.heading, 0);
       }
       for (const [id, actor] of this.carActors) {
@@ -544,7 +567,13 @@ export class FpvMapLivingWorld {
           this.pedActors.set(f.id, actor);
         }
         const pose = interpolatePose(f.previous, f.current, alpha);
-        enuToThreeVec3(pose.position, this.scratchThree);
+        const groundZ = this.resolveActorGround(pose.position.x, pose.position.y, pose.position.z);
+        if (groundZ === null) {
+          actor.root.visible = false;
+          continue;
+        }
+        actor.root.visible = true;
+        enuToThreeVec3({ x: pose.position.x, y: pose.position.y, z: groundZ }, this.scratchThree);
         actor.root.position.set(this.scratchThree.x, this.scratchThree.y + 0.02, this.scratchThree.z);
         actor.root.rotation.set(0, Math.PI - pose.heading, 0);
         actor.mixer?.update(dt * Math.max(0.6, f.speed * 0.85));
