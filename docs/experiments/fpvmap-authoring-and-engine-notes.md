@@ -45,3 +45,11 @@ When building the automated map builder, structure it as a deterministic CLI/MCP
 3. **Bake metadata & layers:** Compute world-space `bounds`, raycast-verify every `spawn`, optionally emit `collision.glb` and `chunks/*.glb`, and emit `roads`/`paths`/`trees` only when appropriate for the map.
 4. **Package:** Write a `DEFLATE`-compressed `.fpvmap` ZIP with attribution and license metadata.
 5. **Automated verification gate:** Never treat a successful GLB export as done. Validate every generated `.fpvmap` against `parseFpvMap`, load it in a headless/real browser at the simulator URL, capture screenshots across spawns, and verify upright rendering, textures, sky/lighting, AGL readout, collision response, `0` console errors, and `0` failed requests.
+
+## 7. Editability & Iterative Updates
+
+`.fpvmap` is a **baked runtime artifact**, yet stays directly inspectable and patchable because it uses open standard formats inside a ZIP archive. Design `MAP-BUILDER-AGENT` to support both update paths:
+
+- **Direct unpack/patch workflow (any `.fpvmap`):** Unpack the ZIP to edit `manifest.json` (spawns, lighting, fog, toggles), edit `roads.json`/`paths.json`/`trees.json`, add/replace a spatial chunk under `chunks/*.glb` without touching `world.glb`, or round-trip `world.glb` through Blender/glTF tools — then re-run spawn raycasts, collision sync (if `collision.glb` is present), and the QA gate before repacking.
+- **Deterministic source recipe workflow (agent-built maps):** Keep high-level authoring intent (geographic bounds, architectural style rules, signage text/definitions, placed landmark `.glb` references, spawn definitions) in a lightweight `recipe.json` / source project that deterministically rebuilds the `.fpvmap`. Optionally embed `recipe.json` inside the `.fpvmap` archive itself (ignored by the runtime parser) so any generated map remains self-describing and re-editable later by a user or agent.
+
