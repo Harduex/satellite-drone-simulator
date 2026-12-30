@@ -74,13 +74,24 @@ Navigation updates at 5 Hz; the trail retains
 up to 300 points, sampled after at least 2 m of horizontal travel, and clears on reset.
 The picker and minimap share one Google Maps instance across flight and pause.
 Moving into new areas can still fetch map imagery; navigation itself needs no
-Places or Elevation queries. Offline/custom-map support remains experimental.
+Places or Elevation queries. For offline custom worlds, see [Custom `.fpvmap` maps](#custom-fpvmap-maps) below.
 
 The top-left flight label follows the drone's current position using bundled
 Natural Earth data: `Near <settlement>, <region>, <country>`. Names are approximate;
 the nearest mapped settlement must be within 50 km. Remote areas show the country
 or current coordinates. Labels refresh after 100 m of travel, at most once per
 second, without external geocoding requests. [Data and limitations](src/world/data/ATTRIBUTION.md#offline-flight-labels).
+
+### Custom `.fpvmap` maps
+
+You can fly self-contained local maps (`.fpvmap` v1 archives) offline with zero
+API keys using a Three.js backend (WebGPU primary, WebGL2 fallback) and exact
+3D rigid-body collisions (`MeshCollider`).
+
+- **Load:** Click **Load Map** or drag and drop a `.fpvmap` file onto the location picker, choose a spawn point, and click **Fly Here**.
+- **Sample map:** Run `npm run build:sample-map` to generate a small procedural CC0 test pack (`tmp/sample-courtyard.fpvmap`).
+- **Build or convert maps:** Use the bundled project skill at [`.agents/skills/build-fpvmap/SKILL.md`](.agents/skills/build-fpvmap/SKILL.md) (inspect, Blender conversion, spatial chunking, `collision.glb`, texture deduplication/compression, `DEFLATE` packing, unpack/edit, and validation).
+- **Design & roadmap:** [`.fpvmap` backend design](docs/superpowers/specs/2026-12-29-fpvmap-world-backend-design.md), [engine notes](docs/experiments/fpvmap-authoring-and-engine-notes.md), and [roadmap](docs/ROADMAP.md).
 
 ### Saved places
 
