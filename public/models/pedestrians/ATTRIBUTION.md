@@ -28,6 +28,10 @@ The source UVs identify a torso/sleeve region independently of skin and hair. Fo
 
 Selected vertices occupy native Y 0.17625 to 0.36825; no head triangles use the selected regions. This permits clothing variation while retaining the original skin, hair and facial colors. These values apply to the exact native files above; replacing an asset requires checking its UVs again.
 
+## Realistic `.fpvmap` pedestrians (Microsoft Rocketbox — MIT)
+
+`rocketbox/` contains 8 optimized adult avatars (`Female_Adult_01`, `Female_Adult_02`, `Female_Adult_07`, `Business_Female_04`, `Male_Adult_01`, `Male_Adult_03`, `Male_Adult_07`, `Business_Male_04`) and shared male/female animation packs (`rocketbox-anims-female.glb`, `rocketbox-anims-male.glb`) from [Microsoft Rocketbox Avatar Library](https://github.com/microsoft/Microsoft-Rocketbox) via [ch-bas/rocketbox-threejs](https://github.com/ch-bas/rocketbox-threejs) (`v0.3.0`), licensed under the **MIT License** (retained in `rocketbox/LICENSE-ROCKETBOX.md` and `rocketbox/CREDITS.md`). Used in `.fpvmap` mode (`FpvMapLivingWorld`) with `MeshoptDecoder` and shared animation clips (`walk`, `stroll`, `idle`, `idle_look_around`).
+
 ## Integrity
 
 SHA-256 values, verified against the downloaded originals:

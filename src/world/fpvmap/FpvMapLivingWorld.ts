@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { TrafficSimulation } from '../../traffic/TrafficSimulation';
 import { buildRoadGraph } from '../../traffic/RoadGraph';
 import { TRAFFIC, TRAFFIC_MODELS } from '../../traffic/TrafficConfig';
 import type { Point3, RoadSegment } from '../../traffic/TrafficTypes';
 import { PedestrianSimulation } from '../../pedestrians/PedestrianSimulation';
-import { PEDESTRIANS, PEDESTRIAN_MODELS } from '../../pedestrians/PedestrianConfig';
+import { PEDESTRIANS } from '../../pedestrians/PedestrianConfig';
 import type { WalkingEdge, WalkingGraph } from '../../pedestrians/PedestrianTypes';
 import { BirdSimulation } from '../../birds/BirdSimulation';
 import { BIRDS_CONFIG, SPECIES_CONFIGS } from '../../birds/BirdConfig';
@@ -15,6 +16,12 @@ import { interpolatePose } from '../traffic/TrafficRenderer';
 import { useStore } from '../../store';
 import { enuToThreeVec3, threeToEnuVec3 } from './enuThree';
 import type { FpvMapPathSegment, FpvMapRoadSegment, FpvMapTree, ParsedFpvMap } from './types';
+import {
+  pickRocketboxClipName,
+  ROCKETBOX_ANIMATION_FILES,
+  ROCKETBOX_PEDESTRIANS,
+  type RocketboxSkeleton,
+} from './rocketboxPedestrians';
 
 const CAR_PALETTE = ['#b93832', '#235991', '#d4d7d9', '#393d42', '#e4d9bd', '#397158'];
 const SPORTS_PALETTE = ['#ffdb00', '#ff2020', '#1677ff'];
@@ -29,6 +36,8 @@ interface ActiveActor {
   root: THREE.Object3D;
   mixer?: THREE.AnimationMixer;
   action?: THREE.AnimationAction;
+  clipName?: string;
+  templateIndex?: number;
 }
 
 const Z_UP_X_FORWARD_TO_THREE_QUAT = new THREE.Quaternion().setFromRotationMatrix(
@@ -325,6 +334,7 @@ export class FpvMapLivingWorld {
     initialCenterEnu: Point3,
     private readonly sampleSurfaceHeight?: (x: number, y: number, maxZ: number) => number | null,
   ) {
+    this.loader.setMeshoptDecoder(MeshoptDecoder);
     this.root.name = 'FpvMapLivingWorld';
     this.scene.add(this.root);
 
@@ -429,17 +439,56 @@ export class FpvMapLivingWorld {
 
   private preloadPedTemplates(): void {
     const base = import.meta.env.BASE_URL || '/';
-    PEDESTRIAN_MODELS.forEach((asset, idx) => {
+    const animPromises: Record<RocketboxSkeleton, Promise<THREE.AnimationClip[]>> = {
+      female: this.loader.loadAsync(`${base}${ROCKETBOX_ANIMATION_FILES.female}`)
+        .then((gltf) => gltf.animations)
+        .catch((err) => {
+          console.warn('[FpvMapLivingWorld] failed to load female Rocketbox animations:', err);
+          return [];
+        }),
+      male: this.loader.loadAsync(`${base}${ROCKETBOX_ANIMATION_FILES.male}`)
+        .then((gltf) => gltf.animations)
+        .catch((err) => {
+          console.warn('[FpvMapLivingWorld] failed to load male Rocketbox animations:', err);
+          return [];
+        }),
+    };
+
+    ROCKETBOX_PEDESTRIANS.forEach((asset, idx) => {
       const key = `ped:${idx}`;
       if (this.loadingPromises.has(key)) return;
       this.loadingPromises.add(key);
-      void this.loader.loadAsync(`${base}models/pedestrians/${asset.name}.glb`).then((gltf) => {
+      void Promise.all([
+        this.loader.loadAsync(`${base}${asset.file}`),
+        animPromises[asset.skeleton],
+      ]).then(([gltf, sharedClips]) => {
         if (this.disposed) { disposeGroup(gltf.scene); return; }
-        const scale = asset.height / asset.nativeHeight;
+        // Normalize Rocketbox avatar height to realistic meters and ground feet at y = 0.
+        const wrapper = new THREE.Group();
+        gltf.scene.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const scale = size.y > 0.1 ? asset.height / size.y : 1;
         gltf.scene.scale.setScalar(scale);
-        this.pedTemplates.set(idx, { scene: gltf.scene, animations: gltf.animations });
+        gltf.scene.updateMatrixWorld(true);
+        const scaledBox = new THREE.Box3().setFromObject(gltf.scene);
+        gltf.scene.position.y -= scaledBox.min.y;
+        wrapper.add(gltf.scene);
+        // Disable shadow flags & ensure doubleSided off where unneeded for fast crowd rendering.
+        wrapper.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.isMesh) {
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+          }
+        });
+        this.pedTemplates.set(idx, {
+          scene: wrapper,
+          animations: sharedClips.length > 0 ? sharedClips : gltf.animations,
+        });
       }).catch((err) => {
-        console.warn(`[FpvMapLivingWorld] failed to load pedestrian model ${asset.name}:`, err);
+        console.warn(`[FpvMapLivingWorld] failed to load Rocketbox pedestrian ${asset.name}:`, err);
       });
     });
   }
@@ -578,22 +627,26 @@ export class FpvMapLivingWorld {
       const activeIds = new Set<number>();
       for (const f of frames) {
         activeIds.add(f.id);
+        const tplIndex = (f.id % ROCKETBOX_PEDESTRIANS.length + ROCKETBOX_PEDESTRIANS.length) % ROCKETBOX_PEDESTRIANS.length;
         let actor = this.pedActors.get(f.id);
         if (!actor) {
-          const tpl = this.pedTemplates.get(f.modelIndex) ?? this.pedTemplates.values().next().value;
+          const tpl = this.pedTemplates.get(tplIndex) ?? this.pedTemplates.values().next().value;
           if (!tpl) continue;
           const clone = cloneSkinned(tpl.scene);
           this.root.add(clone);
           let mixer: THREE.AnimationMixer | undefined;
           let action: THREE.AnimationAction | undefined;
-          const walkClip = tpl.animations.find((c) => /walk/i.test(c.name)) ?? tpl.animations[0];
+          const desiredClip = pickRocketboxClipName({ speed: f.speed, id: f.id, reacting: false });
+          const walkClip = tpl.animations.find((c) => c.name === desiredClip)
+            ?? tpl.animations.find((c) => /walk|stroll/i.test(c.name))
+            ?? tpl.animations[0];
           if (walkClip) {
             mixer = new THREE.AnimationMixer(clone);
             action = mixer.clipAction(walkClip);
             action.play();
             mixer.setTime((f.id * 0.23) % Math.max(0.1, walkClip.duration));
           }
-          actor = { root: clone, mixer, action };
+          actor = { root: clone, mixer, action, clipName: walkClip?.name, templateIndex: tplIndex };
           this.pedActors.set(f.id, actor);
         }
         const pose = interpolatePose(f.previous, f.current, alpha);
@@ -611,6 +664,18 @@ export class FpvMapLivingWorld {
           dronePosEnu.y,
           dronePosEnu.z,
         );
+        const nextClipName = pickRocketboxClipName({ speed: f.speed, id: f.id, reacting: !!react });
+        if (actor.mixer && actor.clipName !== nextClipName) {
+          const tpl = this.pedTemplates.get(actor.templateIndex ?? tplIndex);
+          const nextClip = tpl?.animations.find((c) => c.name === nextClipName);
+          if (nextClip) {
+            const nextAction = actor.mixer.clipAction(nextClip);
+            nextAction.reset().play();
+            actor.action?.crossFadeTo(nextAction, 0.25, false);
+            actor.action = nextAction;
+            actor.clipName = nextClipName;
+          }
+        }
         const px = react ? pose.position.x + react.offsetX : pose.position.x;
         const py = react ? pose.position.y + react.offsetY : pose.position.y;
         const heading = react ? react.heading : pose.heading;
@@ -618,7 +683,12 @@ export class FpvMapLivingWorld {
         enuToThreeVec3({ x: px, y: py, z: groundZ }, this.scratchThree);
         actor.root.position.set(this.scratchThree.x, this.scratchThree.y + 0.02, this.scratchThree.z);
         actor.root.rotation.set(0, Math.PI - heading, 0);
-        actor.mixer?.update(dt * Math.max(0.6, f.speed * (react ? 1.45 : 0.85)));
+        // Skip expensive bone-skinning updates for distant Rocketbox pedestrians (>140m).
+        const pDx = px - dronePosEnu.x;
+        const pDy = py - dronePosEnu.y;
+        if (pDx * pDx + pDy * pDy <= 140 * 140) {
+          actor.mixer?.update(dt * Math.max(0.6, f.speed * (react ? 1.15 : 0.95)));
+        }
       }
       for (const [id, actor] of this.pedActors) {
         if (!activeIds.has(id)) {
