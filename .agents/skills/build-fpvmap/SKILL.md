@@ -16,6 +16,7 @@ See [REFERENCE.md](REFERENCE.md) for the `recipe.json` schema, manifest contract
 - [ ] Author recipe.json (origin, chunkSize, maxTextureDim, spawns, emitCollision)
 - [ ] Convert via Blender -> world.glb, optional chunks/*.glb, collision.glb, build-report.json
 - [ ] Optimize chunks via optimize-chunks.py (dedupe images/materials, PNG->JPEG for opaque)
+- [ ] Optional: extract roads.json & paths.json via extract-life-layers.mjs (auto-attaches on pack)
 - [ ] Pack via pack-fpvmap.mjs -> DEFLATE .fpvmap (auto-patches BLEND->MASK cutouts)
 - [ ] Validate via validate-fpvmap.mjs (0 external URIs, <=512 MiB, valid GLBs & spawns)
 - [ ] Visual QA in browser across spawns (upright, textures, AGL, collision, 0 console errors)
@@ -43,7 +44,14 @@ python .agents/skills/build-fpvmap/scripts/optimize-chunks.py \
 ```
 Deduplicates identical embedded images/textures/materials within each chunk and re-encodes opaque PNGs to JPEG (keeps alpha PNGs intact and preserves hardware `REPEAT` UV wrapping). Cuts archive size by ~40–50% and material count by ~60–70% before packing.
 
-### 4. Pack `.fpvmap` (Node)
+### 4. Extract Optional Living-World Layers (Node)
+```bash
+node .agents/skills/build-fpvmap/scripts/extract-life-layers.mjs \
+  --dir <outputDir> --glb collision.glb --auto-sidewalks
+```
+Reads road/walkway meshes by name, extracts deck-aligned `roads.json` and `paths.json`, and `pack-fpvmap.mjs` attaches them automatically (`life.birds: true` in `recipe.json` enables birds; omit any layer to disable it).
+
+### 5. Pack `.fpvmap` (Node)
 ```bash
 node .agents/skills/build-fpvmap/scripts/pack-fpvmap.mjs --recipe <path/to/recipe.json> --out <out.fpvmap>
 ```

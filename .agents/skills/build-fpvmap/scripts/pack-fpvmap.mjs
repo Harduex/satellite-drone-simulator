@@ -162,6 +162,10 @@ function main() {
     if (recipe.environmentFile && fs.existsSync(path.join(baseDir, recipe.environmentFile))) {
       assets.environment = recipe.environmentFile;
     }
+    for (const optKey of ['roads', 'paths', 'trees']) {
+      const fn = `${optKey}.json`;
+      if (fs.existsSync(path.join(baseDir, fn))) assets[optKey] = fn;
+    }
 
     manifest = {
       formatVersion: 1,
