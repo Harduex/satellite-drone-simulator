@@ -14,8 +14,7 @@ import { FpvMapLivingWorld } from './FpvMapLivingWorld';
 
 interface LoadedChunk {
   group: THREE.Group;
-  center: THREE.Vector3;
-  radius: number;
+  sphere: THREE.Sphere;
   maxDistance: number;
 }
 
@@ -90,6 +89,19 @@ function sanitizeGlbTextures(root: THREE.Object3D, maxDim = 4096): void {
           clampTex(value as THREE.Texture);
         }
       }
+    }
+  });
+}
+
+function freezeStaticSubtree(root: THREE.Object3D): void {
+  root.updateMatrixWorld(true);
+  root.traverse((obj) => {
+    obj.matrixAutoUpdate = false;
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh) {
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.frustumCulled = true;
     }
   });
 }
@@ -188,6 +200,8 @@ export class FpvMapWorldBackend implements IWorldBackend {
   private readonly livingWorld: FpvMapLivingWorld;
   private readonly postRenderListeners = new Set<() => void>();
   private readonly envTextures: THREE.Texture[] = [];
+  private readonly frustum = new THREE.Frustum();
+  private readonly projScreenMatrix = new THREE.Matrix4();
   private rafId: number | null = null;
   private lastLivingTs = 0;
   private lastDronePosEnu: Vector3 = { x: 0, y: 0, z: 0 };
@@ -245,19 +259,20 @@ export class FpvMapWorldBackend implements IWorldBackend {
       // Parse GLBs first so corrupt archives fail cleanly before mounting any DOM or GPU context.
       const worldRoot = await loadGlb(parsed.worldGlb);
       scene.add(worldRoot);
+      freezeStaticSubtree(worldRoot);
 
       const loadedChunks: LoadedChunk[] = [];
       for (const ch of parsed.chunks) {
         const chunkRoot = await loadGlb(ch.glb);
         scene.add(chunkRoot);
+        freezeStaticSubtree(chunkRoot);
         const minV = new THREE.Vector3(...ch.meta.min);
         const maxV = new THREE.Vector3(...ch.meta.max);
         const center = minV.clone().add(maxV).multiplyScalar(0.5);
         const radius = minV.distanceTo(maxV) * 0.5;
         loadedChunks.push({
           group: chunkRoot,
-          center,
-          radius,
+          sphere: new THREE.Sphere(center, radius),
           maxDistance: ch.meta.maxDistance ?? Infinity,
         });
       }
@@ -296,7 +311,8 @@ export class FpvMapWorldBackend implements IWorldBackend {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.0;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      const isLargeWorld = parsed.chunks.length >= 8 || triangles.length / 9 > 500_000;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isLargeWorld ? 1.5 : 2));
       Object.assign(renderer.domElement.style, {
         width: '100%',
         height: '100%',
@@ -395,7 +411,7 @@ export class FpvMapWorldBackend implements IWorldBackend {
 
       const w = Math.max(1, container.clientWidth || window.innerWidth);
       const h = Math.max(1, container.clientHeight || window.innerHeight);
-      const camera = new THREE.PerspectiveCamera(75, w / h, 0.025, Math.max(4000, env.fogFar * 3));
+      const camera = new THREE.PerspectiveCamera(75, w / h, 0.025, Math.max(1500, env.fogFar * 1.15));
 
       const firstSpawn = parsed.manifest.spawns[0]!;
       const initialSpawnEnu = threeToEnuVec3(
@@ -512,12 +528,17 @@ export class FpvMapWorldBackend implements IWorldBackend {
     }
     dronePoseToThreeCamera(state, tiltDegrees, this.camera.position, this.camera.quaternion);
 
-    // Distance-cull spatial GLB chunks around the camera
-    for (let i = 0; i < this.chunks.length; i++) {
-      const ch = this.chunks[i]!;
-      if (!Number.isFinite(ch.maxDistance)) continue;
-      const dist = this.camera.position.distanceTo(ch.center) - ch.radius;
-      ch.group.visible = dist <= ch.maxDistance;
+    // Distance- and frustum-cull spatial GLB chunks around the camera (zero allocations)
+    if (this.chunks.length > 0) {
+      this.camera.updateMatrixWorld();
+      this.projScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+      this.frustum.setFromProjectionMatrix(this.projScreenMatrix);
+      for (let i = 0; i < this.chunks.length; i++) {
+        const ch = this.chunks[i]!;
+        const inRange = !Number.isFinite(ch.maxDistance)
+          || this.camera.position.distanceTo(ch.sphere.center) - ch.sphere.radius <= ch.maxDistance;
+        ch.group.visible = inRange && this.frustum.intersectsSphere(ch.sphere);
+      }
     }
   }
 

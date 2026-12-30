@@ -5,6 +5,12 @@ import type { ContactFrame } from '../backend/IWorldBackend';
 const MAX_PLANES = 8;
 const DEFAULT_CELL_SIZE = 4;
 
+function pickAdaptiveCellSize(triangleCount: number): number {
+  if (triangleCount > 500_000) return 12;
+  if (triangleCount > 150_000) return 8;
+  return DEFAULT_CELL_SIZE;
+}
+
 interface CandidateContact {
   px: number;
   py: number;
@@ -186,12 +192,15 @@ export class MeshCollider {
   constructor(
     trianglesEnu: Float32Array,
     fallbackFloorZ: number,
-    cellSize = DEFAULT_CELL_SIZE,
+    cellSize?: number,
   ) {
     this.verts = trianglesEnu;
     this.triangleCount = Math.floor(trianglesEnu.length / 9);
     this.fallbackFloorZ = fallbackFloorZ;
-    this.invCell = 1 / Math.max(0.5, cellSize);
+    const resolvedCellSize = cellSize === undefined
+      ? pickAdaptiveCellSize(this.triangleCount)
+      : cellSize;
+    this.invCell = 1 / Math.max(0.5, resolvedCellSize);
     this.visitedStamp = new Uint32Array(this.triangleCount);
 
     for (let t = 0; t < this.triangleCount; t++) {
