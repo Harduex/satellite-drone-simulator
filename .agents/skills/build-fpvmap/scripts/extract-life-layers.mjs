@@ -29,6 +29,7 @@ function parseArgs(argv) {
     maxPaths: 800,
     minLength: 10,
     maxLength: 260,
+    stitchRadius: 22,
   };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -40,6 +41,7 @@ function parseArgs(argv) {
     else if (k === '--max-paths') args.maxPaths = Number(argv[++i]);
     else if (k === '--min-length') args.minLength = Number(argv[++i]);
     else if (k === '--max-length') args.maxLength = Number(argv[++i]);
+    else if (k === '--stitch-radius') args.stitchRadius = Number(argv[++i]);
   }
   return args;
 }
@@ -194,6 +196,45 @@ function classifyRoad(name) {
   return 'secondary';
 }
 
+/**
+ * Clusters nearby road/path segment endpoints within `radius` (and similar elevation)
+ * into shared intersection coordinates so RoadGraph/WalkingGraph connect multi-block routes.
+ */
+function stitchEndpoints(segments, radius) {
+  if (!radius || radius <= 0 || segments.length === 0) return 0;
+  const rSq = radius * radius;
+  const clusters = [];
+  const snap = (pt) => {
+    for (let i = 0; i < clusters.length; i++) {
+      const c = clusters[i];
+      const dx = pt[0] - c.x;
+      const dz = pt[2] - c.z;
+      if (dx * dx + dz * dz <= rSq && Math.abs(pt[1] - c.y) <= 6) {
+        c.sx += pt[0]; c.sy += pt[1]; c.sz += pt[2]; c.n++;
+        c.x = c.sx / c.n; c.y = c.sy / c.n; c.z = c.sz / c.n;
+        return c;
+      }
+    }
+    const c = { x: pt[0], y: pt[1], z: pt[2], sx: pt[0], sy: pt[1], sz: pt[2], n: 1 };
+    clusters.push(c);
+    return c;
+  };
+  const assigned = segments.map((s) => ({
+    a: snap(s.points[0]),
+    b: snap(s.points[s.points.length - 1]),
+    s,
+  }));
+  let joined = 0;
+  for (const { a, b, s } of assigned) {
+    if (a === b) continue;
+    s.points[0] = [+a.x.toFixed(2), +a.y.toFixed(2), +a.z.toFixed(2)];
+    s.points[s.points.length - 1] = [+b.x.toFixed(2), +b.y.toFixed(2), +b.z.toFixed(2)];
+    if (a.n > 1) joined++;
+    if (b.n > 1) joined++;
+  }
+  return joined;
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.dir) {
@@ -253,10 +294,20 @@ function main() {
     }
   }
 
+  const stitchedRoadEnds = stitchEndpoints(roads, args.stitchRadius);
+  const stitchedPathEnds = stitchEndpoints(paths, Math.min(args.stitchRadius, 14));
+
   const outDir = path.resolve(args.dir);
   fs.writeFileSync(path.join(outDir, 'roads.json'), JSON.stringify(roads));
   fs.writeFileSync(path.join(outDir, 'paths.json'), JSON.stringify(paths));
-  console.log(JSON.stringify({ ok: true, dir: outDir, roads: roads.length, paths: paths.length }, null, 2));
+  console.log(JSON.stringify({
+    ok: true,
+    dir: outDir,
+    roads: roads.length,
+    paths: paths.length,
+    stitchedRoadEnds,
+    stitchedPathEnds,
+  }, null, 2));
 }
 
 main();

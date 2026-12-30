@@ -67,6 +67,36 @@ export function normalizeCarModel(scene: THREE.Object3D, targetLength: number): 
   return wrapper;
 }
 
+/**
+ * Computes a pedestrian dodge offset & facing angle when the drone buzzes close.
+ * Returns null when the drone is outside the reaction radius.
+ */
+export function computePedestrianDroneReaction(
+  pedX: number,
+  pedY: number,
+  pedZ: number,
+  droneX: number,
+  droneY: number,
+  droneZ: number,
+  radius = 14,
+): { offsetX: number; offsetY: number; heading: number; duckScaleY: number } | null {
+  const dx = pedX - droneX;
+  const dy = pedY - droneY;
+  const dz = pedZ - droneZ;
+  const distSq = dx * dx + dy * dy + dz * dz;
+  if (distSq > radius * radius || distSq < 0.001) return null;
+  const dist = Math.sqrt(distSq);
+  const strength = 1 - dist / radius;
+  const hDist = Math.hypot(dx, dy) || 1;
+  const dodge = strength * 1.4;
+  return {
+    offsetX: (dx / hDist) * dodge,
+    offsetY: (dy / hDist) * dodge,
+    heading: Math.atan2(-dx, -dy), // Face the approaching drone
+    duckScaleY: 1 - strength * 0.16,
+  };
+}
+
 export function buildEnuRoadSegments(roads: readonly FpvMapRoadSegment[]): RoadSegment[] {
   const segments: RoadSegment[] = [];
   for (const r of roads) {
@@ -573,10 +603,22 @@ export class FpvMapLivingWorld {
           continue;
         }
         actor.root.visible = true;
-        enuToThreeVec3({ x: pose.position.x, y: pose.position.y, z: groundZ }, this.scratchThree);
+        const react = computePedestrianDroneReaction(
+          pose.position.x,
+          pose.position.y,
+          groundZ + 0.9,
+          dronePosEnu.x,
+          dronePosEnu.y,
+          dronePosEnu.z,
+        );
+        const px = react ? pose.position.x + react.offsetX : pose.position.x;
+        const py = react ? pose.position.y + react.offsetY : pose.position.y;
+        const heading = react ? react.heading : pose.heading;
+        actor.root.scale.set(1, react ? react.duckScaleY : 1, 1);
+        enuToThreeVec3({ x: px, y: py, z: groundZ }, this.scratchThree);
         actor.root.position.set(this.scratchThree.x, this.scratchThree.y + 0.02, this.scratchThree.z);
-        actor.root.rotation.set(0, Math.PI - pose.heading, 0);
-        actor.mixer?.update(dt * Math.max(0.6, f.speed * 0.85));
+        actor.root.rotation.set(0, Math.PI - heading, 0);
+        actor.mixer?.update(dt * Math.max(0.6, f.speed * (react ? 1.45 : 0.85)));
       }
       for (const [id, actor] of this.pedActors) {
         if (!activeIds.has(id)) {
@@ -623,17 +665,36 @@ export class FpvMapLivingWorld {
         const px = prev.position.x + (curr.position.x - prev.position.x) * alpha;
         const py = prev.position.y + (curr.position.y - prev.position.y) * alpha;
         const pz = prev.position.z + (curr.position.z - prev.position.z) * alpha;
-        enuToThreeVec3({ x: px, y: py, z: pz }, this.scratchThree);
+        // Scatter upward and away when the drone dives close to a flock.
+        const bdx = px - dronePosEnu.x;
+        const bdy = py - dronePosEnu.y;
+        const bdz = pz - dronePosEnu.z;
+        const bDistSq = bdx * bdx + bdy * bdy + bdz * bdz;
+        let sx = px;
+        let sy = py;
+        let sz = pz;
+        let scatterHeadingOffset = 0;
+        let scattering = false;
+        if (bDistSq < 25 * 25 && bDistSq > 0.01) {
+          const bDist = Math.sqrt(bDistSq);
+          const s = (1 - bDist / 25);
+          sx += (bdx / bDist) * s * 6.0;
+          sy += (bdy / bDist) * s * 6.0;
+          sz += s * 4.5;
+          scatterHeadingOffset = 0;
+          scattering = true;
+        }
+        enuToThreeVec3({ x: sx, y: sy, z: sz }, this.scratchThree);
         actor.root.position.copy(this.scratchThree);
         let dh = (curr.heading - prev.heading) % (Math.PI * 2);
         if (dh > Math.PI) dh -= Math.PI * 2;
         if (dh < -Math.PI) dh += Math.PI * 2;
-        const heading = prev.heading + dh * alpha;
-        const pitch = prev.pitch + (curr.pitch - prev.pitch) * alpha;
+        const heading = (scattering ? Math.atan2(bdx, bdy) : prev.heading + dh * alpha) + scatterHeadingOffset;
+        const pitch = scattering ? -0.35 : prev.pitch + (curr.pitch - prev.pitch) * alpha;
         const roll = prev.roll + (curr.roll - prev.roll) * alpha;
         actor.root.rotation.set(pitch, Math.PI - heading, -roll, 'YXZ');
-        if (f.flapping) {
-          actor.mixer?.update(dt * 1.4);
+        if (f.flapping || scattering) {
+          actor.mixer?.update(dt * (scattering ? 2.6 : 1.4));
         }
       }
       for (const [id, actor] of this.birdActors) {

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import {
   buildEnuRoadSegments,
   buildEnuWalkingGraph,
+  computePedestrianDroneReaction,
   createInstancedTreesGroup,
   normalizeCarModel,
 } from '../FpvMapLivingWorld';
@@ -97,5 +98,14 @@ describe('FpvMapLivingWorld helpers', () => {
     const east = forward.clone().applyQuaternion(cw.quaternion);
     expect(east.x).toBeCloseTo(1, 3);
     expect(east.z).toBeCloseTo(0, 3);
+  });
+
+  it('computes pedestrian dodge/duck reaction only when drone buzzes inside radius', () => {
+    expect(computePedestrianDroneReaction(0, 0, 1, 50, 0, 5)).toBeNull();
+    const close = computePedestrianDroneReaction(5, 0, 1, 0, 0, 1);
+    expect(close).not.toBeNull();
+    expect(close!.offsetX).toBeGreaterThan(0); // Steps away from drone at x=0
+    expect(close!.duckScaleY).toBeLessThan(1); // Ducks down slightly
+    expect(close!.heading).toBeCloseTo(-Math.PI / 2, 2); // Faces drone at -X
   });
 });
