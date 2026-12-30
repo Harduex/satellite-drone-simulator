@@ -98,6 +98,16 @@ describe('FpvMapLivingWorld helpers', () => {
     const east = forward.clone().applyQuaternion(cw.quaternion);
     expect(east.x).toBeCloseTo(1, 3);
     expect(east.z).toBeCloseTo(0, 3);
+    // 4. Verify forwardSign = -1 flips a -Z-front Y-up car so its nose faces +Z
+    const flipped = new THREE.Group();
+    const flippedBox = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.4, 4.5));
+    flippedBox.position.set(0, 0.7, 0);
+    flipped.add(flippedBox);
+    const flippedFront = new THREE.Vector3(0, 0.5, -2.25);
+    const fw = normalizeCarModel(flipped, 4.5, -1);
+    fw.updateMatrixWorld(true);
+    const ffWorld = flippedFront.clone().applyMatrix4(flipped.matrixWorld).normalize();
+    expect(ffWorld.z).toBeGreaterThan(0.8);
   });
 
   it('computes pedestrian dodge/duck reaction only when drone buzzes inside radius', () => {

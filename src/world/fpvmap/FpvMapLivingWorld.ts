@@ -4,7 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { TrafficSimulation } from '../../traffic/TrafficSimulation';
 import { buildRoadGraph } from '../../traffic/RoadGraph';
-import { TRAFFIC, TRAFFIC_MODELS } from '../../traffic/TrafficConfig';
+import { TRAFFIC } from '../../traffic/TrafficConfig';
 import type { Point3, RoadSegment } from '../../traffic/TrafficTypes';
 import { PedestrianSimulation } from '../../pedestrians/PedestrianSimulation';
 import { PEDESTRIANS } from '../../pedestrians/PedestrianConfig';
@@ -22,9 +22,8 @@ import {
   ROCKETBOX_PEDESTRIANS,
   type RocketboxSkeleton,
 } from './rocketboxPedestrians';
+import { REALISTIC_CARS } from './realisticCars';
 
-const CAR_PALETTE = ['#b93832', '#235991', '#d4d7d9', '#393d42', '#e4d9bd', '#397158'];
-const SPORTS_PALETTE = ['#ffdb00', '#ff2020', '#1677ff'];
 const TREE_PALETTE = ['#3d6636', '#4a753d', '#2f542d', '#5d7c3a', '#6d7a36', '#8a7638'];
 
 interface LoadedModelTemplate {
@@ -56,7 +55,11 @@ const Z_UP_X_FORWARD_TO_THREE_QUAT = new THREE.Quaternion().setFromRotationMatri
  *
  * Handles both Kenney (Y-up, +Z-forward) and custom Blender (Z-up, +X-forward) car GLBs.
  */
-export function normalizeCarModel(scene: THREE.Object3D, targetLength: number): THREE.Group {
+export function normalizeCarModel(
+  scene: THREE.Object3D,
+  targetLength: number,
+  forwardSign: 1 | -1 = 1,
+): THREE.Group {
   const wrapper = new THREE.Group();
   scene.updateMatrixWorld(true);
   const rawBox = new THREE.Box3().setFromObject(scene);
@@ -68,6 +71,8 @@ export function normalizeCarModel(scene: THREE.Object3D, targetLength: number): 
   scene.scale.setScalar(targetLength / nativeLen);
   if (isZUpXForward) {
     scene.quaternion.copy(Z_UP_X_FORWARD_TO_THREE_QUAT);
+  } else if (forwardSign === -1) {
+    scene.rotation.y = Math.PI;
   }
   scene.updateMatrixWorld(true);
   const scaledBox = new THREE.Box3().setFromObject(scene);
@@ -276,28 +281,6 @@ function disposeGroup(root: THREE.Object3D): void {
   });
 }
 
-function applyCarTint(root: THREE.Object3D, hex: string): void {
-  const tint = new THREE.Color(hex);
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (!mesh.isMesh || !mesh.material) return;
-    const swap = (m: THREE.Material) => {
-      const std = m as THREE.MeshStandardMaterial;
-      if (!std.color) return m;
-      // Match the simulator's magenta paint-mask convention (r > 0.9, b > 0.9, g < 0.05)
-      if (std.color.r > 0.9 && std.color.b > 0.9 && std.color.g < 0.05) {
-        const cloned = std.clone();
-        cloned.color.copy(tint);
-        return cloned;
-      }
-      return m;
-    };
-    mesh.material = Array.isArray(mesh.material)
-      ? mesh.material.map(swap)
-      : swap(mesh.material);
-  });
-}
-
 export class FpvMapLivingWorld {
   private readonly root = new THREE.Group();
   private readonly loader = new GLTFLoader();
@@ -423,16 +406,23 @@ export class FpvMapLivingWorld {
 
   private preloadCarTemplates(): void {
     const base = import.meta.env.BASE_URL || '/';
-    TRAFFIC_MODELS.forEach((model, idx) => {
+    REALISTIC_CARS.forEach((asset, idx) => {
       const key = `car:${idx}`;
       if (this.loadingPromises.has(key)) return;
       this.loadingPromises.add(key);
-      void this.loader.loadAsync(`${base}models/traffic/${model.name}.glb`).then((gltf) => {
+      void this.loader.loadAsync(`${base}${asset.file}`).then((gltf) => {
         if (this.disposed) { disposeGroup(gltf.scene); return; }
-        const wrapper = normalizeCarModel(gltf.scene, model.length);
+        const wrapper = normalizeCarModel(gltf.scene, asset.length, asset.forwardSign);
+        wrapper.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.isMesh) {
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+          }
+        });
         this.carTemplates.set(idx, { scene: wrapper, animations: gltf.animations });
       }).catch((err) => {
-        console.warn(`[FpvMapLivingWorld] failed to load car model ${model.name}:`, err);
+        console.warn(`[FpvMapLivingWorld] failed to load realistic car ${asset.name}:`, err);
       });
     });
   }
@@ -585,14 +575,12 @@ export class FpvMapLivingWorld {
         activeIds.add(f.id);
         let actor = this.carActors.get(f.id);
         if (!actor) {
-          const tpl = this.carTemplates.get(f.modelIndex) ?? this.carTemplates.values().next().value;
+          const tplIndex = ((f.id % REALISTIC_CARS.length) + REALISTIC_CARS.length) % REALISTIC_CARS.length;
+          const tpl = this.carTemplates.get(tplIndex) ?? this.carTemplates.values().next().value;
           if (!tpl) continue;
           const clone = tpl.scene.clone(true);
-          const modelCfg = TRAFFIC_MODELS[f.modelIndex] ?? TRAFFIC_MODELS[0];
-          const palette = modelCfg.paint === 'sports' ? SPORTS_PALETTE : CAR_PALETTE;
-          applyCarTint(clone, palette[f.colorIndex % palette.length]!);
           this.root.add(clone);
-          actor = { root: clone };
+          actor = { root: clone, templateIndex: tplIndex };
           this.carActors.set(f.id, actor);
         }
         const pose = interpolatePose(f.previous, f.current, alpha);
