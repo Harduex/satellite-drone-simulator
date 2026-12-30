@@ -22,6 +22,8 @@ type AutocompleteSuggestionApi = {
   }) => Promise<{ suggestions?: Array<{ placePrediction?: PlacePredictionLike | null }> }>;
 };
 
+let mapsOptionsConfigured = false;
+
 export class MapController {
   private map: google.maps.Map | null = null;
   private marker: google.maps.marker.AdvancedMarkerElement | null = null;
@@ -53,7 +55,10 @@ export class MapController {
     initialCenter?: { lat: number; lng: number },
     initialSelection?: { lat: number; lng: number; name: string },
   ): Promise<boolean> {
-    setOptions({ key: apiKey, v: "weekly" });
+    if (!mapsOptionsConfigured) {
+      setOptions({ key: apiKey, v: "weekly" });
+      mapsOptionsConfigured = true;
+    }
 
     await importLibrary("maps");
     await Promise.all([

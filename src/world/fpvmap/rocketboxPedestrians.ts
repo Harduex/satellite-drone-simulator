@@ -90,3 +90,20 @@ export function getRocketboxAssetForIndex(index: number): RocketboxPedestrianAss
   const normalizedIndex = ((index % length) + length) % length;
   return ROCKETBOX_PEDESTRIANS[normalizedIndex]!;
 }
+
+/**
+ * Mixes pedestrian id, modelIndex, and colorIndex so nearby spawned pedestrians
+ * distribute evenly across all 8 avatars instead of repeating on `id % 8`.
+ */
+export function pickRocketboxTemplateIndex(
+  id: number,
+  modelIndex = 0,
+  colorIndex = 0,
+): number {
+  const mixed = (
+    Math.imul(id | 0, 2654435761) ^
+    Math.imul((modelIndex | 0) + 1, 2246822519) ^
+    Math.imul((colorIndex | 0) + 1, 3266489917)
+  ) >>> 0;
+  return mixed % ROCKETBOX_PEDESTRIANS.length;
+}

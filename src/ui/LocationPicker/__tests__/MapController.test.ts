@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
+import { setOptions } from '@googlemaps/js-api-loader';
 import { MapController } from '../MapController';
 
 const loader = vi.hoisted(() => ({ wait: Promise.resolve() as Promise<void> }));
@@ -252,4 +253,25 @@ it('skips Places API (New) suggestions when input is raw coordinates', async () 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('calls Google Maps setOptions only once across repeated MapController.init calls', async () => {
+  vi.stubGlobal('google', {
+    maps: {
+      Map: vi.fn(function () { return { addListener: vi.fn() }; }),
+      event: { clearInstanceListeners: vi.fn() },
+      places: { Autocomplete: vi.fn(function () { return { addListener: vi.fn() }; }) },
+    },
+  });
+  const setOptionsMock = vi.mocked(setOptions);
+  const callsBefore = setOptionsMock.mock.calls.length;
+
+  const first = new MapController();
+  const second = new MapController();
+  await first.init(document.createElement('div'), 'test-key', document.createElement('input'));
+  await second.init(document.createElement('div'), 'test-key', document.createElement('input'));
+
+  expect(setOptionsMock.mock.calls.length - callsBefore).toBeLessThanOrEqual(1);
+  first.destroy();
+  second.destroy();
 });

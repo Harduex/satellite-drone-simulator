@@ -19,6 +19,7 @@ import { enuToThreeVec3, threeToEnuVec3 } from './enuThree';
 import type { FpvMapPathSegment, FpvMapRoadSegment, FpvMapTree, ParsedFpvMap } from './types';
 import {
   pickRocketboxClipName,
+  pickRocketboxTemplateIndex,
   ROCKETBOX_ANIMATION_FILES,
   ROCKETBOX_PEDESTRIANS,
   type RocketboxSkeleton,
@@ -646,7 +647,7 @@ export class FpvMapLivingWorld {
       const activeIds = new Set<number>();
       for (const f of frames) {
         activeIds.add(f.id);
-        const tplIndex = (f.id % ROCKETBOX_PEDESTRIANS.length + ROCKETBOX_PEDESTRIANS.length) % ROCKETBOX_PEDESTRIANS.length;
+        const tplIndex = pickRocketboxTemplateIndex(f.id, f.modelIndex, f.colorIndex);
         let actor = this.pedActors.get(f.id);
         if (!actor) {
           const tpl = this.pedTemplates.get(tplIndex) ?? this.pedTemplates.values().next().value;

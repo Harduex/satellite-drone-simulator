@@ -5,6 +5,7 @@ import {
   RocketboxSkeleton,
   pickRocketboxClipName,
   getRocketboxAssetForIndex,
+  pickRocketboxTemplateIndex,
 } from '../rocketboxPedestrians';
 
 describe('ROCKETBOX_PEDESTRIANS', () => {
@@ -131,5 +132,19 @@ describe('getRocketboxAssetForIndex', () => {
       expect(typeof asset.height).toBe('number');
       expect(asset.height).toBeGreaterThan(0);
     });
+  });
+});
+
+describe('pickRocketboxTemplateIndex', () => {
+  it('returns indices within 0..7 and diversifies consecutive ids', () => {
+    const firstEight = Array.from({ length: 8 }, (_, id) => pickRocketboxTemplateIndex(id, 0, 0));
+    for (const idx of firstEight) {
+      expect(idx).toBeGreaterThanOrEqual(0);
+      expect(idx).toBeLessThan(ROCKETBOX_PEDESTRIANS.length);
+    }
+    // Consecutive IDs 0 and 8 must not automatically collide as in `id % 8`
+    const strideEight = Array.from({ length: 8 }, (_, k) => pickRocketboxTemplateIndex(k * 8, k % 4, k % 6));
+    expect(new Set(strideEight).size).toBeGreaterThan(1);
+    expect(pickRocketboxTemplateIndex(42, 2, 3)).toBe(pickRocketboxTemplateIndex(42, 2, 3));
   });
 });

@@ -63,7 +63,7 @@
 - **`headingDeg`:** Clockwise compass bearing from North (`0` = `-Z`, `90` = `+X`, `180` = `+Z`, `270` = `-X`).
 - **`origin`:** `"auto"` centers the combined X/Y footprint near `(0, 0)` and shifts minimum Z to `0` (`z_min` → `0`). Pass `[bx, by, bz]` (Blender coordinates) to keep a specific landmark near `(0, 0, 0)` across rebuilds.
 - **`chunkSize`:** When `> 0`, meshes are grouped by their world-space center `(cx, cy)` into grid cells of `chunkSize × chunkSize` meters and exported as `chunks/chunk_<gx>_<gy>.glb`. `world.glb` holds a minimal ground anchor so `assets.world` stays valid while `chunks[]` handles distance-culled rendering.
-- **`emitCollision`:** Exports `collision.glb` (geometry only, zero textures/materials!) so `MeshCollider` covers every chunk with fast load time and minimal archive overhead.
+- **`emitCollision`:** Exports `collision.glb` (geometry only, zero textures/materials!) so `MeshCollider` covers every chunk with fast load time and minimal archive overhead. Avoid short unanchored substrings in `collisionExcludePatterns` (e.g. bare `"veg"` can accidentally strip road/ground meshes whose names contain those letters); prefer anchored or specific patterns such as `"^veg[_\\d]"` or `"vegetat"`.
 - **`maxTextureDim`:** Downscales oversized textures inside Blender before GLB export to stay under GPU `maxTextureDimension2D` and the `512 MiB` archive cap.
 - **`embedRecipe`:** Copies `recipe.json` into the `.fpvmap` archive (ignored by the runtime parser) so any generated map remains self-describing and re-editable.
 
