@@ -17,6 +17,7 @@ Start here for project knowledge. Agent instructions for documentation live in [
 | Document | Status |
 |---|---|
 | [Offline and custom maps](experiments/offline-maps.md) | Helsinki and textured Grove Street feasibility evidence; future scope lives in the roadmap |
+| [`.fpvmap` authoring and engine notes](experiments/fpvmap-authoring-and-engine-notes.md) | Engine contracts, WebGPU texture/material gotchas, collision/chunking budgets and pipeline rules for `MAP-BUILDER-AGENT` |
 | [Simulator improvements](experiments/simulator-improvements.md) | Wind/daylight scope and reproduced crash-timing evidence; decisions live in the roadmap |
 | [Living-world and traffic research](experiments/living-world-research.md) | Traffic implemented locally; aircraft research covers free worldwide feeds, regional samples and browser-access blockers; weather deferred |
 | [Browser flight performance](experiments/browser-performance.md) | Population on/off observations, synchronous surface-query mechanism and optimization safeguards. Frame diagnostics and shared population preparation are implemented locally; further proposals and validation limits are in the roadmap |
@@ -34,6 +35,8 @@ Start here for project knowledge. Agent instructions for documentation live in [
 
 | Document | Status |
 | --- | --- |
+| [`.fpvmap` world backend design](superpowers/specs/2026-12-29-fpvmap-world-backend-design.md) | Implemented locally: `IWorldBackend` seam, Three.js WebGPU/WebGL2 `.fpvmap` runtime, `MeshCollider` and offline launch |
+| [`.fpvmap` world backend plan](superpowers/plans/2026-12-29-fpvmap-world-backend.md) | Implementation plan and verification record for `.fpvmap` v1 |
 | [Physics calibration P1 plan](superpowers/plans/2026-10-31-physics-calibration.md) | Replay/export, invariants, provenance, optional rates and comparison-report implementation contract |
 | [Measured propulsion design](superpowers/specs/2026-10-31-measured-propulsion-design.md) | Historical opt-in static-fit design; activation policy superseded by automatic defaults; flight dynamics remain unvalidated |
 | [Automatic physics defaults design](superpowers/specs/2026-11-01-default-physics-calibration-design.md) | Historical automatic integration/migration design; superseded by canonical-aircraft cleanup; [execution plan](superpowers/plans/2026-11-01-default-physics-calibration.md) tracks validation |
