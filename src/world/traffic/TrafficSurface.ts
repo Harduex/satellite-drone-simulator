@@ -131,15 +131,19 @@ export class TrafficSurface<E extends SurfaceEdge = RoadEdge> {
       this.samples++;
       if (height === undefined || !Number.isFinite(height)) {
         // Unloaded tiles are temporary; retain completed stations until the view covers them.
-        job.attempts = Math.min(job.attempts + 1, 4);
-        job.readyAt = this.now() + Math.min(5000, 1000 * 2 ** (job.attempts - 1));
+        job.attempts = Math.min(job.attempts + 1, 2);
+        job.readyAt = this.now() + Math.min(2000, 1000 * 2 ** (job.attempts - 1));
         this.cursor = (this.cursor + 1) % this.queue.length;
         continue;
       }
       job.attempts = 0;
       if (job.probe === 0) point.z = height;
       else job.lateral.push(height);
-      if (!job.edge.bridge && this.limits.lateral > 0 && job.probe < 2) {
+      const checkLateral =
+        !job.edge.bridge &&
+        this.limits.lateral > 0 &&
+        (job.index === 0 || job.index === job.points.length - 1 || job.index % 2 === 0);
+      if (checkLateral && job.probe < 2) {
         job.probe++;
         continue;
       }

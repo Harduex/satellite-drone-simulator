@@ -22,9 +22,17 @@ import {
   pickRocketboxTemplateIndex,
   ROCKETBOX_ANIMATION_FILES,
   ROCKETBOX_PEDESTRIANS,
+  stripRocketboxRootMotion,
   type RocketboxSkeleton,
 } from './rocketboxPedestrians';
 import { REALISTIC_CARS } from './realisticCars';
+import {
+  ActorGroundResolver,
+  computeRoadSlopePitch,
+  updateActorGround,
+  type GroundTrackerState,
+} from './actorGround';
+import type { MovingVehicleHazard } from '../../traffic/environmentHazards';
 
 const TREE_PALETTE = ['#3d6636', '#4a753d', '#2f542d', '#5d7c3a', '#6d7a36', '#8a7638'];
 
@@ -39,6 +47,14 @@ interface ActiveActor {
   action?: THREE.AnimationAction;
   clipName?: string;
   templateIndex?: number;
+  ground: GroundTrackerState;
+  smoothedPitch?: number;
+  smoothedHeading?: number;
+  reactOffsetX?: number;
+  reactOffsetY?: number;
+  reactDuckScaleY?: number;
+  anchorX?: number;
+  anchorY?: number;
 }
 
 const Z_UP_X_FORWARD_TO_THREE_QUAT = new THREE.Quaternion().setFromRotationMatrix(
@@ -296,10 +312,11 @@ export class FpvMapLivingWorld {
   private readonly loadingPromises = new Set<string>();
 
   private readonly carActors = new Map<number, ActiveActor>();
-  private readonly parkedCarActors = new Map<number, ActiveActor>();
+  private readonly parkedCarActors = new Map<string, ActiveActor>();
   private parkedCars: ParkedCar[] = [];
   private readonly pedActors = new Map<number, ActiveActor>();
   private readonly birdActors = new Map<number, ActiveActor>();
+  private readonly groundResolver: ActorGroundResolver;
 
   private readonly roadSegments: RoadSegment[] = [];
   private lastRoadGraphCenter: Point3 = { x: Infinity, y: Infinity, z: 0 };
@@ -319,8 +336,9 @@ export class FpvMapLivingWorld {
     private readonly scene: THREE.Scene,
     parsed: ParsedFpvMap,
     initialCenterEnu: Point3,
-    private readonly sampleSurfaceHeight?: (x: number, y: number, maxZ: number) => number | null,
+    sampleSurfaceHeight?: (x: number, y: number, maxZ: number) => number | null,
   ) {
+    this.groundResolver = new ActorGroundResolver(sampleSurfaceHeight);
     this.loader.setMeshoptDecoder(MeshoptDecoder);
     this.root.name = 'FpvMapLivingWorld';
     this.scene.add(this.root);
@@ -415,7 +433,17 @@ export class FpvMapLivingWorld {
       curbOffset: 3.1,
       modelCount: REALISTIC_CARS.length,
     });
-    this.clearActors(this.parkedCarActors);
+    // Prune only far-away parked cars (> 380m) so visible curb cars stay stable during flight.
+    for (const [key, actor] of this.parkedCarActors) {
+      if (
+        actor.anchorX !== undefined &&
+        actor.anchorY !== undefined &&
+        Math.hypot(actor.anchorX - center.x, actor.anchorY - center.y) > 380
+      ) {
+        this.root.remove(actor.root);
+        this.parkedCarActors.delete(key);
+      }
+    }
     this.lastRoadGraphCenter = { ...center };
   }
 
@@ -433,6 +461,8 @@ export class FpvMapLivingWorld {
           if (mesh.isMesh) {
             mesh.castShadow = false;
             mesh.receiveShadow = false;
+            // SkinnedMesh bind-pose bounding spheres cause edge-of-screen blinking unless disabled.
+            mesh.frustumCulled = false;
           }
         });
         this.carTemplates.set(idx, { scene: wrapper, animations: gltf.animations });
@@ -446,13 +476,13 @@ export class FpvMapLivingWorld {
     const base = import.meta.env.BASE_URL || '/';
     const animPromises: Record<RocketboxSkeleton, Promise<THREE.AnimationClip[]>> = {
       female: this.loader.loadAsync(`${base}${ROCKETBOX_ANIMATION_FILES.female}`)
-        .then((gltf) => gltf.animations)
+        .then((gltf) => gltf.animations.map((clip) => stripRocketboxRootMotion(clip)))
         .catch((err) => {
           console.warn('[FpvMapLivingWorld] failed to load female Rocketbox animations:', err);
           return [];
         }),
       male: this.loader.loadAsync(`${base}${ROCKETBOX_ANIMATION_FILES.male}`)
-        .then((gltf) => gltf.animations)
+        .then((gltf) => gltf.animations.map((clip) => stripRocketboxRootMotion(clip)))
         .catch((err) => {
           console.warn('[FpvMapLivingWorld] failed to load male Rocketbox animations:', err);
           return [];
@@ -486,11 +516,15 @@ export class FpvMapLivingWorld {
           if (mesh.isMesh) {
             mesh.castShadow = false;
             mesh.receiveShadow = false;
+            // SkinnedMesh bind-pose bounding spheres cause edge-of-screen blinking unless disabled.
+            mesh.frustumCulled = false;
           }
         });
         this.pedTemplates.set(idx, {
           scene: wrapper,
-          animations: sharedClips.length > 0 ? sharedClips : gltf.animations,
+          animations: sharedClips.length > 0
+            ? sharedClips
+            : gltf.animations.map((clip) => stripRocketboxRootMotion(clip)),
         });
       }).catch((err) => {
         console.warn(`[FpvMapLivingWorld] failed to load Rocketbox pedestrian ${asset.name}:`, err);
@@ -515,23 +549,7 @@ export class FpvMapLivingWorld {
     });
   }
 
-  private groundCache = new Map<string, number | null>();
-
-  private resolveActorGround(x: number, y: number, hintZ: number): number | null {
-    if (!this.sampleSurfaceHeight) return hintZ;
-    const key = `${Math.round(x)}:${Math.round(y)}`;
-    let hit = this.groundCache.get(key);
-    if (hit === undefined) {
-      hit = this.sampleSurfaceHeight(x, y, hintZ + 3.0);
-      if (this.groundCache.size > 4000) this.groundCache.clear();
-      this.groundCache.set(key, hit);
-    }
-    if (hit === null) return null;
-    if (Math.abs(hit - hintZ) > 12) return null;
-    return hit;
-  }
-
-  private clearActors(map: Map<number, ActiveActor>): void {
+  private clearActors<K>(map: Map<K, ActiveActor>): void {
     for (const actor of map.values()) {
       actor.mixer?.stopAllAction();
       this.root.remove(actor.root);
@@ -562,23 +580,35 @@ export class FpvMapLivingWorld {
     const dt = Math.min(0.1, Math.max(0, wallDt));
     if (dt <= 0) return;
 
-    // Re-center all living-world simulations if the drone spawned or jumped far from initialCenter.
-    if (Math.hypot(dronePosEnu.x - this.lastLifeCenter.x, dronePosEnu.y - this.lastLifeCenter.y) > 250) {
+    // Only hard-reset simulations on true spawn teleports (> 900m jump).
+    // Normal flight smoothly updates centers & graphs without wiping visible cars or pedestrians.
+    const jumpDist = Math.hypot(dronePosEnu.x - this.lastLifeCenter.x, dronePosEnu.y - this.lastLifeCenter.y);
+    if (jumpDist > 900) {
       this.lastLifeCenter = { ...dronePosEnu };
-      if (this.pedSim) this.pedSim.setCenter(dronePosEnu);
+      this.clearActors(this.parkedCarActors);
+      if (this.pedSim) this.pedSim.reset(dronePosEnu);
       if (this.birdSim) this.birdSim.spawnFlocks(dronePosEnu);
       if (this.trafficSim && this.roadTrafficEnabled) {
         this.rebuildRoadGraph(dronePosEnu);
         this.trafficSim.reset(dronePosEnu);
       }
+    } else if (jumpDist > 250) {
+      this.lastLifeCenter = { ...dronePosEnu };
+      if (this.pedSim) this.pedSim.setCenter(dronePosEnu);
     }
 
+    const pedPositions: Point3[] = this.pedSim && this.pedestriansEnabled
+      ? this.pedSim.getFrames().map((f) => f.current.position)
+      : [];
+
     // 1. Traffic
+    const vehicleHazards: MovingVehicleHazard[] = [];
     if (this.trafficSim && this.roadTrafficEnabled) {
       if (Math.hypot(dronePosEnu.x - this.lastRoadGraphCenter.x, dronePosEnu.y - this.lastRoadGraphCenter.y) > TRAFFIC.refreshDistance) {
         this.rebuildRoadGraph(dronePosEnu);
       }
       this.trafficSim.setCenter(dronePosEnu);
+      this.trafficSim.setEnvironmentHazards(dronePosEnu, pedPositions);
       this.trafficAcc += dt;
       while (this.trafficAcc >= TRAFFIC.step) {
         this.trafficSim.step(TRAFFIC.step);
@@ -587,8 +617,15 @@ export class FpvMapLivingWorld {
       const alpha = this.trafficAcc / TRAFFIC.step;
       const frames = this.trafficSim.getFrames();
       const activeIds = new Set<number>();
+      const pitchAlpha = 1 - Math.exp(-8 * dt);
       for (const f of frames) {
         activeIds.add(f.id);
+        vehicleHazards.push({
+          position: f.current.position,
+          heading: f.current.heading,
+          speed: f.speed,
+          length: f.length,
+        });
         let actor = this.carActors.get(f.id);
         if (!actor) {
           const tplIndex = ((f.id % REALISTIC_CARS.length) + REALISTIC_CARS.length) % REALISTIC_CARS.length;
@@ -596,19 +633,31 @@ export class FpvMapLivingWorld {
           if (!tpl) continue;
           const clone = tpl.scene.clone(true);
           this.root.add(clone);
-          actor = { root: clone, templateIndex: tplIndex };
+          actor = {
+            root: clone,
+            templateIndex: tplIndex,
+            ground: { lastGroundZ: null, smoothedZ: null, missingSec: 0 },
+            smoothedPitch: 0,
+          };
           this.carActors.set(f.id, actor);
         }
         const pose = interpolatePose(f.previous, f.current, alpha);
-        const groundZ = this.resolveActorGround(pose.position.x, pose.position.y, pose.position.z);
-        if (groundZ === null) {
-          actor.root.visible = false;
-          continue;
-        }
-        actor.root.visible = true;
-        enuToThreeVec3({ x: pose.position.x, y: pose.position.y, z: groundZ }, this.scratchThree);
+        const sampledZ = this.groundResolver.sampleGround(pose.position.x, pose.position.y, pose.position.z);
+        const ground = updateActorGround(actor.ground, sampledZ, dt, 1.2);
+        actor.root.visible = ground.visible;
+        if (!ground.visible) continue;
+        const targetPitch = computeRoadSlopePitch(
+          (sx, sy, mz) => this.groundResolver.sampleGround(sx, sy, mz - 3),
+          pose.position.x,
+          pose.position.y,
+          pose.heading,
+          ground.z,
+          1.8,
+        );
+        actor.smoothedPitch = (actor.smoothedPitch ?? 0) + (targetPitch - (actor.smoothedPitch ?? 0)) * pitchAlpha;
+        enuToThreeVec3({ x: pose.position.x, y: pose.position.y, z: ground.z }, this.scratchThree);
         actor.root.position.set(this.scratchThree.x, this.scratchThree.y + 0.03, this.scratchThree.z);
-        actor.root.rotation.set(0, Math.PI - pose.heading, 0);
+        actor.root.rotation.set(-actor.smoothedPitch, Math.PI - pose.heading, 0, 'YXZ');
       }
       for (const [id, actor] of this.carActors) {
         if (!activeIds.has(id)) {
@@ -619,17 +668,32 @@ export class FpvMapLivingWorld {
 
       // Stationary curb-side parked cars on eligible streets
       for (const parked of this.parkedCars) {
-        if (this.parkedCarActors.has(parked.id)) continue;
+        const key = `${Math.round(parked.pose.position.x)}:${Math.round(parked.pose.position.y)}`;
+        if (this.parkedCarActors.has(key)) continue;
         const tpl = this.carTemplates.get(parked.modelIndex) ?? this.carTemplates.values().next().value;
         if (!tpl) break;
-        const groundZ = this.resolveActorGround(parked.pose.position.x, parked.pose.position.y, parked.pose.position.z);
+        const groundZ = this.groundResolver.sampleGround(parked.pose.position.x, parked.pose.position.y, parked.pose.position.z);
         if (groundZ === null) continue;
+        const slopePitch = computeRoadSlopePitch(
+          (sx, sy, mz) => this.groundResolver.sampleGround(sx, sy, mz - 3),
+          parked.pose.position.x,
+          parked.pose.position.y,
+          parked.pose.heading,
+          groundZ,
+          1.8,
+        );
         const clone = tpl.scene.clone(true);
         enuToThreeVec3({ x: parked.pose.position.x, y: parked.pose.position.y, z: groundZ }, this.scratchThree);
         clone.position.set(this.scratchThree.x, this.scratchThree.y + 0.03, this.scratchThree.z);
-        clone.rotation.set(0, Math.PI - parked.pose.heading, 0);
+        clone.rotation.set(-slopePitch, Math.PI - parked.pose.heading, 0, 'YXZ');
         this.root.add(clone);
-        this.parkedCarActors.set(parked.id, { root: clone, templateIndex: parked.modelIndex });
+        this.parkedCarActors.set(key, {
+          root: clone,
+          templateIndex: parked.modelIndex,
+          ground: { lastGroundZ: groundZ, smoothedZ: groundZ, missingSec: 0 },
+          anchorX: parked.pose.position.x,
+          anchorY: parked.pose.position.y,
+        });
       }
     }
 
@@ -637,6 +701,7 @@ export class FpvMapLivingWorld {
     if (this.pedSim && this.pedestriansEnabled) {
       this.pedSim.setCenter(dronePosEnu);
       this.pedSim.setDronePosition(dronePosEnu);
+      this.pedSim.setVehicleHazards(vehicleHazards);
       this.pedAcc += dt;
       while (this.pedAcc >= PEDESTRIANS.step) {
         this.pedSim.step(PEDESTRIANS.step);
@@ -645,6 +710,7 @@ export class FpvMapLivingWorld {
       const alpha = this.pedAcc / PEDESTRIANS.step;
       const frames = this.pedSim.getFrames();
       const activeIds = new Set<number>();
+      const reactAlpha = 1 - Math.exp(-7 * dt);
       for (const f of frames) {
         activeIds.add(f.id);
         const tplIndex = pickRocketboxTemplateIndex(f.id, f.modelIndex, f.colorIndex);
@@ -653,6 +719,10 @@ export class FpvMapLivingWorld {
           const tpl = this.pedTemplates.get(tplIndex) ?? this.pedTemplates.values().next().value;
           if (!tpl) continue;
           const clone = cloneSkinned(tpl.scene);
+          clone.traverse((obj) => {
+            const mesh = obj as THREE.Mesh;
+            if (mesh.isMesh) mesh.frustumCulled = false;
+          });
           this.root.add(clone);
           let mixer: THREE.AnimationMixer | undefined;
           let action: THREE.AnimationAction | undefined;
@@ -666,20 +736,29 @@ export class FpvMapLivingWorld {
             action.play();
             mixer.setTime((f.id * 0.23) % Math.max(0.1, walkClip.duration));
           }
-          actor = { root: clone, mixer, action, clipName: walkClip?.name, templateIndex: tplIndex };
+          actor = {
+            root: clone,
+            mixer,
+            action,
+            clipName: walkClip?.name,
+            templateIndex: tplIndex,
+            ground: { lastGroundZ: null, smoothedZ: null, missingSec: 0 },
+            smoothedHeading: f.current.heading,
+            reactOffsetX: 0,
+            reactOffsetY: 0,
+            reactDuckScaleY: 1,
+          };
           this.pedActors.set(f.id, actor);
         }
         const pose = interpolatePose(f.previous, f.current, alpha);
-        const groundZ = this.resolveActorGround(pose.position.x, pose.position.y, pose.position.z);
-        if (groundZ === null) {
-          actor.root.visible = false;
-          continue;
-        }
-        actor.root.visible = true;
+        const sampledZ = this.groundResolver.sampleGround(pose.position.x, pose.position.y, pose.position.z);
+        const ground = updateActorGround(actor.ground, sampledZ, dt, 1.2);
+        actor.root.visible = ground.visible;
+        if (!ground.visible) continue;
         const react = computePedestrianDroneReaction(
           pose.position.x,
           pose.position.y,
-          groundZ + 0.9,
+          ground.z + 0.9,
           dronePosEnu.x,
           dronePosEnu.y,
           dronePosEnu.z,
@@ -687,7 +766,7 @@ export class FpvMapLivingWorld {
         const nextClipName = pickRocketboxClipName({
           speed: f.speed,
           id: f.id,
-          reacting: !!react || f.behaviorState === 'react',
+          reacting: !!react || f.behaviorState === 'react' || f.behaviorState === 'yield',
         });
         if (actor.mixer && actor.clipName !== nextClipName) {
           const tpl = this.pedTemplates.get(actor.templateIndex ?? tplIndex);
@@ -700,13 +779,22 @@ export class FpvMapLivingWorld {
             actor.clipName = nextClipName;
           }
         }
-        const px = react ? pose.position.x + react.offsetX : pose.position.x;
-        const py = react ? pose.position.y + react.offsetY : pose.position.y;
-        const heading = react ? react.heading : pose.heading;
-        actor.root.scale.set(1, react ? react.duckScaleY : 1, 1);
-        enuToThreeVec3({ x: px, y: py, z: groundZ }, this.scratchThree);
+        const targetOffX = react ? react.offsetX : 0;
+        const targetOffY = react ? react.offsetY : 0;
+        const targetDuck = react ? react.duckScaleY : 1;
+        actor.reactOffsetX = (actor.reactOffsetX ?? 0) + (targetOffX - (actor.reactOffsetX ?? 0)) * reactAlpha;
+        actor.reactOffsetY = (actor.reactOffsetY ?? 0) + (targetOffY - (actor.reactOffsetY ?? 0)) * reactAlpha;
+        actor.reactDuckScaleY = (actor.reactDuckScaleY ?? 1) + (targetDuck - (actor.reactDuckScaleY ?? 1)) * reactAlpha;
+        const targetHeading = react ? react.heading : pose.heading;
+        const prevHeading = actor.smoothedHeading ?? targetHeading;
+        const headingDelta = Math.atan2(Math.sin(targetHeading - prevHeading), Math.cos(targetHeading - prevHeading));
+        actor.smoothedHeading = prevHeading + headingDelta * reactAlpha;
+        const px = pose.position.x + actor.reactOffsetX;
+        const py = pose.position.y + actor.reactOffsetY;
+        actor.root.scale.set(1, actor.reactDuckScaleY, 1);
+        enuToThreeVec3({ x: px, y: py, z: ground.z }, this.scratchThree);
         actor.root.position.set(this.scratchThree.x, this.scratchThree.y + 0.02, this.scratchThree.z);
-        actor.root.rotation.set(0, Math.PI - heading, 0);
+        actor.root.rotation.set(0, Math.PI - actor.smoothedHeading, 0);
         // Skip expensive bone-skinning updates for distant Rocketbox pedestrians (>140m).
         const pDx = px - dronePosEnu.x;
         const pDy = py - dronePosEnu.y;
@@ -751,7 +839,12 @@ export class FpvMapLivingWorld {
             action.play();
             mixer.setTime((f.id * 0.17) % Math.max(0.1, clip.duration));
           }
-          actor = { root: clone, mixer, action };
+          actor = {
+            root: clone,
+            mixer,
+            action,
+            ground: { lastGroundZ: null, smoothedZ: null, missingSec: 0 },
+          };
           this.birdActors.set(f.id, actor);
         }
         const prev = f.previous;

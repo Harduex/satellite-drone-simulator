@@ -95,3 +95,34 @@ it('prevents starvation and processes queries after repeated frame overruns', ()
   expect(f.sampled).toEqual(['roads']);
   f.scheduler.dispose();
 });
+
+it('boosts surface query budget while bootstrapping and relaxes once seeded', () => {
+  let now = 0;
+  let bootstrapping = true;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const scene = { preUpdate: new Cesium.Event(), postUpdate: new Cesium.Event() };
+  const sampled: string[] = [];
+  const prepare = (name: string) => (allow: () => boolean) => {
+    while (allow()) { sampled.push(name); now += 0.1; }
+  };
+  const scheduler = new PopulationSurfaceScheduler(
+    scene,
+    prepare('roads'),
+    prepare('paths'),
+    undefined,
+    () => bootstrapping,
+  );
+  scheduler.start();
+  // Bootstrapping allows up to 4 cheap queries per frame
+  scene.preUpdate.raiseEvent();
+  scene.postUpdate.raiseEvent();
+  expect(sampled).toHaveLength(4);
+  // Once seeded, relaxes back to 2 queries per frame
+  bootstrapping = false;
+  sampled.length = 0;
+  now = 20;
+  scene.preUpdate.raiseEvent();
+  scene.postUpdate.raiseEvent();
+  expect(sampled).toHaveLength(2);
+  scheduler.dispose();
+});

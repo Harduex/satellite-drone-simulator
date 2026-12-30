@@ -107,3 +107,31 @@ export function pickRocketboxTemplateIndex(
   ) >>> 0;
   return mixed % ROCKETBOX_PEDESTRIANS.length;
 }
+
+const ROCKETBOX_ROOT_POSITION_TRACK = /(pelvis|hips|root)[^.]*\.position$/i;
+
+/**
+ * Locks horizontal (X/Z) translation keyframes of the root/pelvis position
+ * track to their initial frame values, preserving vertical Y bounce.
+ * Mutates the clip in place and returns it.
+ */
+export function stripRocketboxRootMotion<T extends {
+  tracks: readonly { name: string; values: Float32Array | number[] }[];
+}>(clip: T): T {
+  for (const track of clip.tracks) {
+    if (!ROCKETBOX_ROOT_POSITION_TRACK.test(track.name)) {
+      continue;
+    }
+    const values = track.values;
+    if (values.length < 3) {
+      continue;
+    }
+    const initialX = values[0]!;
+    const initialZ = values[2]!;
+    for (let i = 0; i < values.length; i += 3) {
+      values[i] = initialX;
+      values[i + 2] = initialZ;
+    }
+  }
+  return clip;
+}

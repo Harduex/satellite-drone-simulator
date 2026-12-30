@@ -101,3 +101,25 @@ it('transitions pedestrians through idle pauses and reacts when drone buzzes nea
     }
     expect(sawIdle).toBe(true);
 });
+it('yields to an oncoming moving vehicle and never evicts a nearby pedestrian', () => {
+    const sim = new PedestrianSimulation();
+    const graph = graphAt();
+    sim.setGraph(graph);
+    const [person] = sim.getFrames();
+    expect(person).toBeDefined();
+    // Oncoming car heading East (+X) directly toward person
+    sim.setVehicleHazards([{
+        position: { x: person!.current.position.x - 5, y: person!.current.position.y, z: person!.current.position.z },
+        heading: Math.PI / 2,
+        speed: 8,
+        length: 4.5,
+    }]);
+    sim.step(.1);
+    expect(person!.behaviorState).toBe('yield');
+    expect(person!.speed).toBe(0);
+    // Clear car -> resumes walking/strolling
+    sim.setVehicleHazards([]);
+    sim.step(.1);
+    expect(['walk', 'stroll']).toContain(person!.behaviorState);
+    expect(person!.speed).toBeGreaterThan(0);
+});

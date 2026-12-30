@@ -6,6 +6,7 @@ import { TrafficSimulation } from "../traffic/TrafficSimulation";
 import { TRAFFIC } from "../traffic/TrafficConfig";
 import { TrafficSurface } from "../world/traffic/TrafficSurface";
 import { TrafficRenderer } from "../world/traffic/TrafficRenderer";
+import type { MovingVehicleHazard } from "../traffic/environmentHazards";
 import type { PerformanceTimings } from './PerformanceTimings';
 import type { Point3, TrafficCounters } from "../traffic/TrafficTypes";
 
@@ -33,6 +34,7 @@ interface TrafficOptions {
   readBaseExclusions: () => readonly object[];
   publish: (counters: TrafficCounters | null) => void;
   diagnosticsEnabled: () => boolean;
+  readPedestrianPositions?: () => readonly Point3[];
   timings?: PerformanceTimings;
 }
 export class TrafficController {
@@ -181,17 +183,33 @@ export class TrafficController {
     this.lastFrame = performance.now();
     if (this.enabled) this.activate();
   }
+  getValidatedEdgeCount(): number {
+    return this.surface.getValidatedGraph().edges.size;
+  }
+  getMovingVehicleHazards(): MovingVehicleHazard[] {
+    return this.simulation.getFrames().map((f) => ({
+      position: f.current.position,
+      heading: f.current.heading,
+      speed: f.speed,
+      length: f.length,
+    }));
+  }
   reset(): void {
     if (this.disposed) return;
     this.cancel();
     this.center = null;
     this.seeded = false;
     this.accumulator = 0;
-    this.simulation.setGraph({ edges: new Map() });
+    const validated = this.surface.getValidatedGraph();
+    const keepSurface = validated.edges.size > 0 || this.surface.pending > 0;
+    if (!keepSurface) {
+      this.surface.dispose();
+    }
+    this.simulation.setGraph(keepSurface ? validated : { edges: new Map() });
     this.simulation.reset(this.options.spawn);
+    this.seeded = validated.edges.size >= 3;
     this.renderer?.dispose();
     this.renderer = null;
-    this.surface.dispose();
     if (this.enabled && !this.paused)
       this.renderer = new TrafficRenderer(
         this.options.viewer,
@@ -200,7 +218,7 @@ export class TrafficController {
           this.options.exclusionsChanged(this.renderer?.getExclusions() ?? []),
       );
     this.renderer?.setEnvironmentExposure(this.environmentExposure);
-    if (this.enabled && !this.paused) void this.refresh(this.options.spawn);
+    if (this.enabled && !this.paused && !keepSurface) void this.refresh(this.options.spawn);
   }
   private async refresh(center: Point3): Promise<void> {
     center = { ...center };
@@ -260,21 +278,27 @@ export class TrafficController {
       if (now - this.coverageTriggeredAt >= TRAFFIC.debounceMs)
         void this.refresh(position);
     }
+    const graphCooldownMs = this.surface.getValidatedGraph().edges.size < 25 ? 250 : 500;
     if (
       this.surface.version !== this.surfaceVersion &&
-      now - this.lastGraphUpdate >= 500
+      now - this.lastGraphUpdate >= graphCooldownMs
     ) {
       const graphStart = this.options.timings?.begin() ?? 0;
-      this.simulation.setGraph(this.surface.getValidatedGraph());
+      const validated = this.surface.getValidatedGraph();
+      this.simulation.setGraph(validated);
       this.surfaceVersion = this.surface.version;
       this.lastGraphUpdate = now;
-      if (!this.seeded && this.surface.getValidatedGraph().edges.size >= 10) {
+      if (!this.seeded && validated.edges.size >= 3) {
         this.simulation.reset(position);
         this.seeded = true;
       }
       this.options.timings?.end('trafficGraph', graphStart);
     }
     this.simulation.setCenter(position);
+    this.simulation.setEnvironmentHazards(
+      position,
+      this.options.readPedestrianPositions?.() ?? [],
+    );
     const instant = this.options.readEnvironmentInstant();
     this.simulation.setDemand(
       instant.getUTCHours() +

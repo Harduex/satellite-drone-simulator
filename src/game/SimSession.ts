@@ -297,9 +297,18 @@ export class SimSession {
       useStore.getState().triggerCrashFlash();
     });
 
-    this.surfaceScheduler = new PopulationSurfaceScheduler(viewer.scene,
+    this.surfaceScheduler = new PopulationSurfaceScheduler(
+      viewer.scene,
       allowQuery => this.traffic?.prepareSurfaces(allowQuery),
-      allowQuery => this.pedestrians?.prepareSurfaces(allowQuery), this.timings);
+      allowQuery => this.pedestrians?.prepareSurfaces(allowQuery),
+      this.timings,
+      () => {
+        const s = useStore.getState();
+        const needRoads = s.roadTrafficEnabled && (this.traffic?.getValidatedEdgeCount() ?? 0) < 15;
+        const needPaths = s.pedestriansEnabled && (this.pedestrians?.getValidatedEdgeCount() ?? 0) < 15;
+        return needRoads || needPaths;
+      },
+    );
     this.surfaceScheduler.start();
     this.gameLoop.start();
 
@@ -317,6 +326,7 @@ export class SimSession {
       readBaseExclusions: () => terrainSampler.getExclusions(),
       publish: counters => useStore.getState().updateTrafficDiagnostics(counters),
       diagnosticsEnabled: () => useStore.getState().diagnosticsVisible,
+      readPedestrianPositions: () => this.pedestrians?.getPedestrianPositions() ?? [],
       timings: this.timings,
     });
     this.pedestrians = new PedestrianController({
@@ -326,6 +336,7 @@ export class SimSession {
       exclusionsChanged: objects => { pedestrianExclusions = objects; updateActorExclusions(); },
       publish: counters => useStore.getState().updatePedestrianDiagnostics(counters),
       diagnosticsEnabled: () => useStore.getState().diagnosticsVisible,
+      readVehicleHazards: () => this.traffic?.getMovingVehicleHazards() ?? [],
       timings: this.timings,
     });
     this.birds = new BirdController({

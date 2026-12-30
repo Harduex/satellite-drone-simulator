@@ -1,5 +1,6 @@
 import { TRAFFIC, TRAFFIC_MODELS, TRAFFIC_DRIVING, ROAD_DENSITY, ROAD_SPEED } from "./TrafficConfig";
 import { poseOnEdge } from "./RoadGraph";
+import { computeVehicleHazardDistance } from "./environmentHazards";
 import type { Point3, RoadEdge, RoadGraph, VehicleFrame } from "./TrafficTypes";
 
 const HOURS: readonly (readonly [number, number])[] = [
@@ -45,6 +46,8 @@ export class TrafficSimulation {
   private contestedNodes = new Set<string>();
   private populationTarget = 0;
   private targetCenter: Point3 = { x: Infinity, y: Infinity, z: 0 };
+  private droneHazard: Point3 | null = null;
+  private pedestrianHazards: readonly Point3[] = [];
   constructor(
     private seed = 42,
     private lengths: readonly number[] = TRAFFIC_MODELS.map(model => model.length),
@@ -65,6 +68,13 @@ export class TrafficSimulation {
       ) > 20
     )
       this.refreshTarget();
+  }
+  setEnvironmentHazards(
+    dronePos: Point3 | null,
+    pedestrians: readonly Point3[] = [],
+  ): void {
+    this.droneHazard = dronePos ? { ...dronePos } : null;
+    this.pedestrianHazards = pedestrians;
   }
   setDemand(hour: number): void {
     const demand = demandMultiplier(hour);
@@ -345,6 +355,18 @@ export class TrafficSimulation {
       // Fast cars must see far enough to stop before hazards across short road segments.
       const lookahead = Math.max(150, car.speed * car.speed / 10 + car.speed * dt + 12);
       let available = this.leaderGap(car, edge, lookahead);
+      if (this.droneHazard !== null || this.pedestrianHazards.length > 0) {
+        const hazardGap = computeVehicleHazardDistance(
+          car.current.position,
+          car.current.heading,
+          car.length,
+          this.droneHazard,
+          this.pedestrianHazards,
+        );
+        if (hazardGap < Infinity) {
+          available = Math.min(available, Math.max(0, hazardGap));
+        }
+      }
       const remaining = edge.length - car.distance;
       if (edge.pendingContinuation && !car.next)
         available = Math.min(

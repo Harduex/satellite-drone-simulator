@@ -10,6 +10,7 @@ import { PedestrianRenderer } from '../world/pedestrians/PedestrianRenderer';
 import { PEDESTRIANS } from '../pedestrians/PedestrianConfig';
 import type { WalkingPath, WalkingEdge } from '../pedestrians/PedestrianTypes';
 import type { Point3 } from '../traffic/TrafficTypes';
+import type { MovingVehicleHazard } from '../traffic/environmentHazards';
 import type { PedestrianDiagnosticsSnapshot } from '../store/diagnosticsSlice';
 import type { PerformanceTimings } from './PerformanceTimings';
 interface PedestrianOptions {
@@ -21,6 +22,7 @@ interface PedestrianOptions {
     exclusionsChanged: (objects: readonly object[]) => void;
     publish: (counters: PedestrianDiagnosticsSnapshot | null) => void;
     diagnosticsEnabled: () => boolean;
+    readVehicleHazards?: () => readonly MovingVehicleHazard[];
     timings?: PerformanceTimings;
 }
 export class PedestrianController {
@@ -54,7 +56,7 @@ export class PedestrianController {
         this.inverse = Cesium.Matrix4.inverseTransformation(options.enuFrame, new Cesium.Matrix4());
         const origin = Cesium.Cartographic.fromCartesian(Cesium.Matrix4.getTranslation(options.enuFrame, new Cesium.Cartesian3()));
         this.source = new RoadSource<WalkingPath>(point => ecefToEnu(Cesium.Cartesian3.fromDegrees(point.longitude, point.latitude, origin.height), this.inverse), undefined, { ...PEDESTRIANS, decode: decodePedestrianTile });
-        this.surface = new TrafficSurface<WalkingEdge>(point => this.sample(point), undefined, { samples: PEDESTRIANS.surfaceSamples, ms: PEDESTRIANS.surfaceMs, spacing: 12, lateral: 0 });
+        this.surface = new TrafficSurface<WalkingEdge>(point => this.sample(point), undefined, { samples: PEDESTRIANS.surfaceSamples, ms: PEDESTRIANS.surfaceMs, spacing: 20, lateral: 0 });
     }
     private sample(point: Point3): number | undefined {
         const scene = this.options.viewer.scene;
@@ -112,9 +114,30 @@ export class PedestrianController {
         return; this.paused = false; this.renderer?.setPaused(false); this.lastFrame = performance.now(); if (this.enabled)
         this.activate(); }
     private clearActors(): void { this.renderer?.dispose(); this.renderer = null; this.surface.dispose(); this.simulation.setGraph({ edges: new Map() }); this.simulation.reset(this.options.readDronePosition()); this.center = null; this.surfaceVersion = -1; this.accumulator = 0; }
-    reset(): void { if (this.disposed)
-        return; this.cancel(); this.clearActors(); if (this.enabled && !this.paused)
-        this.activate(); }
+    getValidatedEdgeCount(): number { return this.surface.getValidatedGraph().edges.size; }
+    getPedestrianPositions(): Point3[] { return this.simulation.getFrames().map(f => f.current.position); }
+    reset(): void {
+        if (this.disposed)
+            return;
+        this.cancel();
+        const validated = this.surface.getValidatedGraph();
+        const keepSurface = validated.edges.size > 0 || this.surface.pending > 0;
+        if (!keepSurface) {
+            this.clearActors();
+            if (this.enabled && !this.paused)
+                this.activate();
+            return;
+        }
+        this.renderer?.dispose();
+        this.renderer = null;
+        this.accumulator = 0;
+        this.simulation.reset(this.options.spawn);
+        this.simulation.setGraph(validated);
+        if (this.enabled && !this.paused) {
+            this.renderer = new PedestrianRenderer(this.options.viewer, this.options.enuFrame, () => this.options.exclusionsChanged(this.renderer?.getExclusions() ?? []));
+            this.renderer.setEnvironmentExposure(this.exposure);
+        }
+    }
     private async refresh(position: Point3): Promise<void> {
         const center = { ...position };
         this.cancel();
@@ -155,7 +178,8 @@ export class PedestrianController {
             if (now - this.triggeredAt >= PEDESTRIANS.debounceMs)
                 void this.refresh(position);
         }
-        if (this.surfaceVersion !== this.surface.version && now - this.lastGraphUpdate >= 500) {
+        const graphCooldownMs = this.surface.getValidatedGraph().edges.size < 25 ? 250 : 500;
+        if (this.surfaceVersion !== this.surface.version && now - this.lastGraphUpdate >= graphCooldownMs) {
             const graphStart = this.options.timings?.begin() ?? 0;
             this.simulation.setGraph(this.surface.getValidatedGraph());
             this.surfaceVersion = this.surface.version;
@@ -164,6 +188,7 @@ export class PedestrianController {
         }
         this.simulation.setCenter(position);
         this.simulation.setDronePosition(position);
+        this.simulation.setVehicleHazards(this.options.readVehicleHazards?.() ?? []);
         const clock = advanceTrafficTime(this.accumulator, (now - this.lastFrame) / 1000);
         this.lastFrame = now;
         this.accumulator = clock.remainder;

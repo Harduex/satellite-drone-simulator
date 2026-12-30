@@ -3,9 +3,12 @@ import type { PerformanceTimings } from './PerformanceTimings';
 
 type PrepareSurfaces = (allowQuery: () => boolean) => void;
 const OPTIONAL_SLICE_MS = 2;
+const BOOTSTRAP_SLICE_MS = 6;
 const UPDATE_DEADLINE_MS = 24;
 const MAX_QUERIES = 2;
+const BOOTSTRAP_MAX_QUERIES = 4;
 const MAX_STARVATION_FRAMES = 4;
+const BOOTSTRAP_STARVATION_FRAMES = 2;
 
 /** Admission limits cannot interrupt a synchronous scene query already in progress. */
 export class PopulationSurfaceScheduler {
@@ -14,11 +17,12 @@ export class PopulationSurfaceScheduler {
   private frameStart: number | null = null;
   private deadline = 0;
   private queries = 0;
+  private queryLimit = MAX_QUERIES;
   private roadsFirst = true;
   private paused = false;
   private starvedFrames = 0;
   private readonly allowQuery = () => {
-    if (this.queries >= MAX_QUERIES || performance.now() >= this.deadline) return false;
+    if (this.queries >= this.queryLimit || performance.now() >= this.deadline) return false;
     this.queries++;
     return true;
   };
@@ -28,6 +32,7 @@ export class PopulationSurfaceScheduler {
     private roads: PrepareSurfaces,
     private paths: PrepareSurfaces,
     private timings?: PerformanceTimings,
+    private isBootstrapping?: () => boolean,
   ) {}
 
   /** Register before flight listeners so the deadline includes the flight update. */
@@ -55,9 +60,11 @@ export class PopulationSurfaceScheduler {
     const frameElapsed = now - this.frameStart;
     this.frameStart = null;
 
+    const bootstrapping = this.isBootstrapping?.() ?? false;
+    const starvationLimit = bootstrapping ? BOOTSTRAP_STARVATION_FRAMES : MAX_STARVATION_FRAMES;
     if (frameElapsed >= UPDATE_DEADLINE_MS) {
       this.starvedFrames++;
-      if (this.starvedFrames < MAX_STARVATION_FRAMES) {
+      if (this.starvedFrames < starvationLimit) {
         return;
       }
       this.starvedFrames = 0;
@@ -65,13 +72,14 @@ export class PopulationSurfaceScheduler {
       this.starvedFrames = 0;
     }
 
-    this.deadline = now + OPTIONAL_SLICE_MS;
+    this.deadline = now + (bootstrapping ? BOOTSTRAP_SLICE_MS : OPTIONAL_SLICE_MS);
     this.queries = 0;
+    this.queryLimit = bootstrapping ? BOOTSTRAP_MAX_QUERIES : MAX_QUERIES;
     const first = this.roadsFirst ? this.roads : this.paths;
     const second = this.roadsFirst ? this.paths : this.roads;
     this.roadsFirst = !this.roadsFirst;
     first(this.allowQuery);
-    if (this.queries < MAX_QUERIES && performance.now() < this.deadline) second(this.allowQuery);
+    if (this.queries < this.queryLimit && performance.now() < this.deadline) second(this.allowQuery);
   }
 
   dispose(): void {

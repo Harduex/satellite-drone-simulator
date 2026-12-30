@@ -579,3 +579,26 @@ it("reports cruise, brake, and wait vehicle behavior states", () => {
   for (let i = 0; i < 6; i++) simulation.step(0.1);
   expect(frames[0]!.behaviorState).toBe("wait");
 });
+it("brakes for a pedestrian or low-hovering drone in the forward lane", () => {
+  const edges = [road("straight", "a", "b", -500, 0, 1000, 0, [], "primary")];
+  const { simulation, frames } = fleet(edges, [
+    { edgeId: "straight", distance: 200, speed: 15, next: null },
+  ]);
+  const car = frames[0]!;
+  // Place pedestrian 7m ahead along +X (heading = pi/2)
+  simulation.setEnvironmentHazards(null, [
+    { x: car.current.position.x + 7, y: car.current.position.y, z: car.current.position.z },
+  ]);
+  simulation.step(0.1);
+  expect(car.behaviorState).toBe("brake");
+  expect(car.speed).toBeLessThan(15);
+  // Clear pedestrian, place low drone 6m ahead
+  simulation.setEnvironmentHazards(
+    { x: car.current.position.x + 6, y: car.current.position.y, z: car.current.position.z + 1.5 },
+    [],
+  );
+  const speedBefore = car.speed;
+  simulation.step(0.1);
+  expect(car.behaviorState).toBe("brake");
+  expect(car.speed).toBeLessThan(speedBefore);
+});

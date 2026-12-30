@@ -1,14 +1,21 @@
 import type { Point3 } from '../traffic/TrafficTypes';
 import { poseOnEdge } from '../traffic/RoadGraph';
+import {
+    findOncomingVehicleHeading,
+    findSocialIdleHeading,
+    type MovingVehicleHazard,
+} from '../traffic/environmentHazards';
 import { PEDESTRIANS, PEDESTRIAN_MODELS } from './PedestrianConfig';
 import type { PedestrianBehaviorState, PedestrianFrame, WalkingEdge, WalkingGraph } from './PedestrianTypes';
 const REACT_RADIUS = 14;
+const AWARENESS_RADIUS = 22;
 export class PedestrianSimulation {
     private graph: WalkingGraph = { edges: new Map() };
     private edges: WalkingEdge[] = [];
     private people: PedestrianFrame[] = [];
     private center: Point3 = { x: 0, y: 0, z: 0 };
     private dronePosition: Point3 | null = null;
+    private vehicleHazards: readonly MovingVehicleHazard[] = [];
     private randomState = 73;
     private nextId = 0;
     private populationTime = 0;
@@ -25,6 +32,7 @@ export class PedestrianSimulation {
     }
     setCenter(center: Point3): void { this.center = { ...center }; }
     setDronePosition(pos: Point3 | null): void { this.dronePosition = pos ? { ...pos } : null; }
+    setVehicleHazards(vehicles: readonly MovingVehicleHazard[]): void { this.vehicleHazards = vehicles; }
     reset(center: Point3): void { this.center = { ...center }; this.people = []; this.populationTime = 0; }
     getFrames(): readonly PedestrianFrame[] { return this.people; }
     private nearby(p: Point3): boolean { return Math.hypot(p.x - this.center.x, p.y - this.center.y) <= PEDESTRIANS.radius; }
@@ -32,6 +40,7 @@ export class PedestrianSimulation {
         if (!Number.isFinite(delta) || delta <= 0)
             return;
         delta = Math.min(PEDESTRIANS.step, delta);
+        const idlePeers = this.people.map(p => ({ id: p.id, position: p.current.position, speed: p.speed }));
         const survivors: PedestrianFrame[] = [];
         for (const person of this.people) {
             const edge = this.graph.edges.get(person.edgeId);
@@ -46,17 +55,31 @@ export class PedestrianSimulation {
             let timer = (person.stateTimer ?? 12) - delta;
 
             const drone = this.dronePosition;
-            const droneClose = drone !== null
-                && Math.hypot(
+            const droneDist = drone !== null
+                ? Math.hypot(
                     person.current.position.x - drone.x,
                     person.current.position.y - drone.y,
                     person.current.position.z + 0.9 - drone.z,
-                ) <= REACT_RADIUS;
+                )
+                : Infinity;
+            const droneClose = droneDist <= REACT_RADIUS;
+            const oncomingCarHeading = this.vehicleHazards.length > 0
+                ? findOncomingVehicleHeading(person.current.position, this.vehicleHazards)
+                : null;
+            let overrideHeading: number | null = null;
 
             if (droneClose) {
                 state = 'react';
                 person.speed = 0;
-            } else if (state === 'react') {
+                overrideHeading = Math.atan2(
+                    drone!.x - person.current.position.x,
+                    drone!.y - person.current.position.y,
+                );
+            } else if (oncomingCarHeading !== null) {
+                state = 'yield';
+                person.speed = 0;
+                overrideHeading = oncomingCarHeading;
+            } else if (state === 'react' || state === 'yield') {
                 state = this.pickMovementState(baseSpeed);
                 person.speed = baseSpeed;
                 timer = 6 + this.random() * 10;
@@ -74,6 +97,17 @@ export class PedestrianSimulation {
                     person.speed = baseSpeed;
                     timer = 8 + this.random() * 12;
                 }
+            } else if (state !== 'idle' && droneDist <= AWARENESS_RADIUS) {
+                // Slow cautiously when a drone approaches within outer awareness ring.
+                person.speed = Math.min(baseSpeed, 0.9);
+                state = 'stroll';
+            } else if (state !== 'idle' && person.speed > 0 && person.speed < baseSpeed - 0.05) {
+                person.speed = baseSpeed;
+                state = this.pickMovementState(baseSpeed);
+            }
+
+            if (state === 'idle' && overrideHeading === null) {
+                overrideHeading = findSocialIdleHeading(person.id, person.current.position, idlePeers);
             }
             person.behaviorState = state;
             person.stateTimer = timer;
@@ -94,10 +128,13 @@ export class PedestrianSimulation {
                 }
             }
             const pose = poseOnEdge(next, distance);
+            if (overrideHeading !== null) {
+                pose.heading = overrideHeading;
+            }
             if (!this.nearby(pose.position))
                 continue;
             // Narrow mapped centerlines cannot support passing crowds safely.
-            const crowded = this.people.some(other => other.id !== person.id && Math.hypot(other.current.position.x - pose.position.x, other.current.position.y - pose.position.y) < .8);
+            const crowded = person.speed > 0 && this.people.some(other => other.id !== person.id && Math.hypot(other.current.position.x - pose.position.x, other.current.position.y - pose.position.y) < .8);
             if (!crowded) {
                 person.walked += Math.hypot(pose.position.x - person.current.position.x, pose.position.y - person.current.position.y);
                 person.current = pose;
@@ -117,8 +154,20 @@ export class PedestrianSimulation {
         const near = this.edges.filter(e => this.nearby(poseOnEdge(e, e.length / 2).position));
         const target = Math.min(PEDESTRIANS.people, Math.floor(near.reduce((sum, e) => sum + e.length, 0) / 2 / PEDESTRIANS.spacing));
         if (this.people.length >= target) {
-            if (this.people.length > target)
-                this.people.pop();
+            if (this.people.length > target) {
+                // Evict the farthest pedestrian beyond 80m so nearby pedestrians never vanish in front of the player.
+                let farIdx = -1;
+                let farDist = 80;
+                for (let i = 0; i < this.people.length; i++) {
+                    const p = this.people[i]!.current.position;
+                    const d = Math.hypot(p.x - this.center.x, p.y - this.center.y);
+                    if (d > farDist) {
+                        farDist = d;
+                        farIdx = i;
+                    }
+                }
+                if (farIdx >= 0) this.people.splice(farIdx, 1);
+            }
             return;
         }
         for (let attempt = 0; attempt < 32 && near.length && this.people.length < target; attempt++) {

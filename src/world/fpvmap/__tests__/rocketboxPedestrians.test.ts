@@ -6,6 +6,7 @@ import {
   pickRocketboxClipName,
   getRocketboxAssetForIndex,
   pickRocketboxTemplateIndex,
+  stripRocketboxRootMotion,
 } from '../rocketboxPedestrians';
 
 describe('ROCKETBOX_PEDESTRIANS', () => {
@@ -146,5 +147,41 @@ describe('pickRocketboxTemplateIndex', () => {
     const strideEight = Array.from({ length: 8 }, (_, k) => pickRocketboxTemplateIndex(k * 8, k % 4, k % 6));
     expect(new Set(strideEight).size).toBeGreaterThan(1);
     expect(pickRocketboxTemplateIndex(42, 2, 3)).toBe(pickRocketboxTemplateIndex(42, 2, 3));
+  });
+});
+
+describe('stripRocketboxRootMotion', () => {
+  it('locks horizontal X/Z translation on pelvis position track while preserving Y bounce', () => {
+    const clip = {
+      tracks: [
+        {
+          name: 'Bip01_Pelvis.position',
+          values: new Float32Array([0.0, 0.917, 0.0, 0.02, 0.945, 0.72, 0.01, 0.917, 1.456]),
+        },
+        {
+          name: 'Bip01_Pelvis.quaternion',
+          values: new Float32Array([0, 0, 0, 1, 0.1, 0.2, 0.3, 0.9]),
+        },
+        {
+          name: 'Bip01_L_Thigh.position',
+          values: new Float32Array([0.1, 0.8, 0.0, 0.1, 0.8, 0.3]),
+        },
+      ],
+    };
+    stripRocketboxRootMotion(clip);
+    // Pelvis X/Z locked to frame 0 (0.0, 0.0), Y bounce preserved (0.917, 0.945, 0.917)
+    expect(Array.from(clip.tracks[0]!.values)).toEqual([
+      0.0, expect.closeTo(0.917, 3), 0.0,
+      0.0, expect.closeTo(0.945, 3), 0.0,
+      0.0, expect.closeTo(0.917, 3), 0.0,
+    ]);
+    // Quaternion and non-pelvis tracks untouched
+    expect(clip.tracks[1]!.values[4]).toBeCloseTo(0.1, 3);
+    expect(clip.tracks[2]!.values[5]).toBeCloseTo(0.3, 3);
+  });
+
+  it('handles empty tracks and short value arrays safely', () => {
+    expect(() => stripRocketboxRootMotion({ tracks: [] })).not.toThrow();
+    expect(() => stripRocketboxRootMotion({ tracks: [{ name: 'Bip01 Pelvis.position', values: [] }] })).not.toThrow();
   });
 });

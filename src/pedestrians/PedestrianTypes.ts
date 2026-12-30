@@ -10,7 +10,7 @@ export interface WalkingEdge extends SurfaceEdge {
 export interface WalkingGraph {
     edges: Map<string, WalkingEdge>;
 }
-export type PedestrianBehaviorState = 'walk' | 'stroll' | 'idle' | 'react';
+export type PedestrianBehaviorState = 'walk' | 'stroll' | 'idle' | 'react' | 'yield';
 export interface PedestrianFrame {
     id: number;
     edgeId: string;
