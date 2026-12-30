@@ -44,6 +44,7 @@ export interface VehiclePose {
   heading: number;
   pitch: number;
 }
+export type VehicleBehaviorState = 'cruise' | 'brake' | 'wait';
 export interface VehicleFrame {
   id: number;
   modelIndex: number;
@@ -54,6 +55,7 @@ export interface VehicleFrame {
   length: number;
   edgeId: string;
   distance: number;
+  behaviorState?: VehicleBehaviorState;
 }
 export interface TrafficCounters {
   cars: number;

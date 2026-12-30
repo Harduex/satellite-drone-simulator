@@ -163,6 +163,7 @@ export class PedestrianController {
             this.options.timings?.end('pedestrianGraph', graphStart);
         }
         this.simulation.setCenter(position);
+        this.simulation.setDronePosition(position);
         const clock = advanceTrafficTime(this.accumulator, (now - this.lastFrame) / 1000);
         this.lastFrame = now;
         this.accumulator = clock.remainder;

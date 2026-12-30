@@ -562,3 +562,20 @@ it("does not make opposing lanes yield at ordinary continuation vertices", () =>
   for (let i = 0; i < 20; i++) simulation.step(0.1);
   expect(frames[0]!.speed).toBeCloseTo(frames[1]!.speed);
 });
+it("reports cruise, brake, and wait vehicle behavior states", () => {
+  const edges = [road("straight", "a", "b", -500, 0, 1000, 0, [], "primary")];
+  edges[0]!.pendingContinuation = true;
+  const { simulation, frames } = fleet(edges, [
+    { edgeId: "straight", distance: 100, speed: 12, next: null },
+    { edgeId: "straight", distance: 995, speed: 0, next: null },
+  ]);
+  simulation.step(0.1);
+  expect(frames[0]!.behaviorState).toBe("cruise");
+  // Move car 0 right up behind car 1 at high speed -> brakes then waits
+  Object.assign(frames[0]!, { distance: 950, speed: 25 });
+  simulation.step(0.1);
+  expect(frames[0]!.behaviorState).toBe("brake");
+  Object.assign(frames[0]!, { distance: 988, speed: 0 });
+  for (let i = 0; i < 6; i++) simulation.step(0.1);
+  expect(frames[0]!.behaviorState).toBe("wait");
+});

@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { TrafficSimulation } from '../../traffic/TrafficSimulation';
 import { buildRoadGraph } from '../../traffic/RoadGraph';
+import { generateParkedCars, type ParkedCar } from '../../traffic/ParkedCars';
 import { TRAFFIC } from '../../traffic/TrafficConfig';
 import type { Point3, RoadSegment } from '../../traffic/TrafficTypes';
 import { PedestrianSimulation } from '../../pedestrians/PedestrianSimulation';
@@ -294,6 +295,8 @@ export class FpvMapLivingWorld {
   private readonly loadingPromises = new Set<string>();
 
   private readonly carActors = new Map<number, ActiveActor>();
+  private readonly parkedCarActors = new Map<number, ActiveActor>();
+  private parkedCars: ParkedCar[] = [];
   private readonly pedActors = new Map<number, ActiveActor>();
   private readonly birdActors = new Map<number, ActiveActor>();
 
@@ -372,7 +375,10 @@ export class FpvMapLivingWorld {
     this.unsubscribeStore = useStore.subscribe((next, prev) => {
       if (next.roadTrafficEnabled !== prev.roadTrafficEnabled) {
         this.roadTrafficEnabled = next.roadTrafficEnabled;
-        if (!this.roadTrafficEnabled) this.clearActors(this.carActors);
+        if (!this.roadTrafficEnabled) {
+          this.clearActors(this.carActors);
+          this.clearActors(this.parkedCarActors);
+        }
       }
       if (next.pedestriansEnabled !== prev.pedestriansEnabled) {
         this.pedestriansEnabled = next.pedestriansEnabled;
@@ -401,6 +407,14 @@ export class FpvMapLivingWorld {
       }
     }
     this.trafficSim.setGraph(graph);
+    this.parkedCars = generateParkedCars([...graph.edges.values()], center, {
+      radius: 350,
+      maxCount: 45,
+      spacing: 12,
+      curbOffset: 3.1,
+      modelCount: REALISTIC_CARS.length,
+    });
+    this.clearActors(this.parkedCarActors);
     this.lastRoadGraphCenter = { ...center };
   }
 
@@ -526,6 +540,7 @@ export class FpvMapLivingWorld {
 
   reset(centerEnu: Point3): void {
     this.clearActors(this.carActors);
+    this.clearActors(this.parkedCarActors);
     this.clearActors(this.pedActors);
     this.clearActors(this.birdActors);
     this.lastLifeCenter = { ...centerEnu };
@@ -600,11 +615,27 @@ export class FpvMapLivingWorld {
           this.carActors.delete(id);
         }
       }
+
+      // Stationary curb-side parked cars on eligible streets
+      for (const parked of this.parkedCars) {
+        if (this.parkedCarActors.has(parked.id)) continue;
+        const tpl = this.carTemplates.get(parked.modelIndex) ?? this.carTemplates.values().next().value;
+        if (!tpl) break;
+        const groundZ = this.resolveActorGround(parked.pose.position.x, parked.pose.position.y, parked.pose.position.z);
+        if (groundZ === null) continue;
+        const clone = tpl.scene.clone(true);
+        enuToThreeVec3({ x: parked.pose.position.x, y: parked.pose.position.y, z: groundZ }, this.scratchThree);
+        clone.position.set(this.scratchThree.x, this.scratchThree.y + 0.03, this.scratchThree.z);
+        clone.rotation.set(0, Math.PI - parked.pose.heading, 0);
+        this.root.add(clone);
+        this.parkedCarActors.set(parked.id, { root: clone, templateIndex: parked.modelIndex });
+      }
     }
 
     // 2. Pedestrians
     if (this.pedSim && this.pedestriansEnabled) {
       this.pedSim.setCenter(dronePosEnu);
+      this.pedSim.setDronePosition(dronePosEnu);
       this.pedAcc += dt;
       while (this.pedAcc >= PEDESTRIANS.step) {
         this.pedSim.step(PEDESTRIANS.step);
@@ -652,7 +683,11 @@ export class FpvMapLivingWorld {
           dronePosEnu.y,
           dronePosEnu.z,
         );
-        const nextClipName = pickRocketboxClipName({ speed: f.speed, id: f.id, reacting: !!react });
+        const nextClipName = pickRocketboxClipName({
+          speed: f.speed,
+          id: f.id,
+          reacting: !!react || f.behaviorState === 'react',
+        });
         if (actor.mixer && actor.clipName !== nextClipName) {
           const tpl = this.pedTemplates.get(actor.templateIndex ?? tplIndex);
           const nextClip = tpl?.animations.find((c) => c.name === nextClipName);
@@ -770,6 +805,7 @@ export class FpvMapLivingWorld {
     this.disposed = true;
     this.unsubscribeStore();
     this.clearActors(this.carActors);
+    this.clearActors(this.parkedCarActors);
     this.clearActors(this.pedActors);
     this.clearActors(this.birdActors);
     for (const tpl of this.carTemplates.values()) disposeGroup(tpl.scene);

@@ -70,3 +70,34 @@ it('replaces the old area with nearby people after moving beyond coverage', () =
     sim.reset({ x: 2500, y: 0, z: 0 });
     expect(sim.getFrames()).toHaveLength(0);
 });
+it('transitions pedestrians through idle pauses and reacts when drone buzzes nearby', () => {
+    const sim = new PedestrianSimulation();
+    sim.setGraph(graphAt());
+    const [person] = sim.getFrames();
+    expect(person).toBeDefined();
+    // Place drone right next to the pedestrian -> reacts and stops immediately
+    sim.setDronePosition({
+        x: person!.current.position.x + 2,
+        y: person!.current.position.y,
+        z: person!.current.position.z + 1,
+    });
+    sim.step(.1);
+    expect(person!.behaviorState).toBe('react');
+    expect(person!.speed).toBe(0);
+    // Move drone away -> resumes walk/stroll
+    sim.setDronePosition({ x: 500, y: 500, z: 100 });
+    sim.step(.1);
+    expect(['walk', 'stroll']).toContain(person!.behaviorState);
+    expect(person!.speed).toBeGreaterThan(0);
+    // Over 40 seconds without drone nearby, at least some pedestrians pause in idle
+    sim.setDronePosition(null);
+    let sawIdle = false;
+    for (let i = 0; i < 400; i++) {
+        sim.step(.1);
+        if (sim.getFrames().some(p => p.behaviorState === 'idle')) {
+            sawIdle = true;
+            break;
+        }
+    }
+    expect(sawIdle).toBe(true);
+});

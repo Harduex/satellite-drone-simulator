@@ -147,13 +147,26 @@ export class TrafficSimulation {
   private target(): number {
     return this.populationTarget;
   }
-  private spawn(): void {
+  private spawn(preferDistant = false): void {
     const edges = this.spawnEdges;
     if (!edges.length) return;
-    const weight = this.random() * this.spawnWeight;
-    const edge = edges.find(item => item.cumulativeWeight > weight)!.edge;
-    const distance = this.random() * edge.length,
-      pose = poseOnEdge(edge, distance);
+    let edge: RoadEdge | undefined;
+    let distance = 0;
+    let pose = { position: { x: 0, y: 0, z: 0 }, heading: 0, pitch: 0 };
+    const picks = preferDistant ? 4 : 1;
+    for (let attempt = 0; attempt < picks; attempt++) {
+      const weight = this.random() * this.spawnWeight;
+      const cand = edges.find(item => item.cumulativeWeight > weight)!.edge;
+      const candDist = this.random() * cand.length;
+      const candPose = poseOnEdge(cand, candDist);
+      edge = cand;
+      distance = candDist;
+      pose = candPose;
+      if (!preferDistant || Math.hypot(candPose.position.x - this.center.x, candPose.position.y - this.center.y) >= 35) {
+        break;
+      }
+    }
+    if (!edge) return;
     const radius = Math.hypot(
       pose.position.x - this.center.x,
       pose.position.y - this.center.y,
@@ -294,7 +307,7 @@ export class TrafficSimulation {
           attempt < 8 && this.cars.length < this.target();
           attempt++
         )
-          this.spawn();
+          this.spawn(true);
       }
       else if (this.cars.length > this.target()) {
         const index = this.cars.findIndex(
@@ -423,6 +436,11 @@ export class TrafficSimulation {
           else this.clearing.set(node, left);
         }
       car.waiting = advance < 0.01 ? car.waiting + dt : 0;
+      car.behaviorState = car.waiting > 0.3
+        ? "wait"
+        : target < car.speed - 0.5
+          ? "brake"
+          : "cruise";
       car.distance += advance;
       let traversedEdge = edge;
       for (
