@@ -76,4 +76,32 @@ describe('recording frames', () => {
     source.dispose(); source.dispose();
     expect(postRender.numberOfListeners).toBe(0);
   });
+
+  it('falls back to image alt text when a third-party credit logo is blocked by CORS', async () => {
+    const context = { fillRect: vi.fn(), drawImage: vi.fn(), fillText: vi.fn(), measureText: (text: string) => ({ width: text.length * 7 }) };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    const OrigImage = globalThis.Image;
+    class FailingImage {
+      crossOrigin = '';
+      onerror: (() => void) | null = null;
+      onload: (() => void) | null = null;
+      set src(_v: string) { queueMicrotask(() => this.onerror?.()); }
+    }
+    vi.stubGlobal('Image', FailingImage);
+    try {
+      const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
+      const credits = document.createElement('div');
+      credits.innerHTML = '<img src="https://assets.ion.cesium.com/google-credit.png" alt="Google"><span>Data attribution text</span>';
+      const postRender = new CesiumEvent();
+      const viewer = { canvas, scene: { postRender }, cesiumWidget: { creditContainer: credits } } as unknown as Viewer;
+      const source = await createRecordingFrameSource(viewer);
+      postRender.raiseEvent();
+      await Promise.resolve();
+      expect(source.error).toBeNull();
+      expect(context.fillText.mock.calls.flat().join(' ')).toContain('Google');
+      source.dispose();
+    } finally {
+      vi.stubGlobal('Image', OrigImage);
+    }
+  });
 });

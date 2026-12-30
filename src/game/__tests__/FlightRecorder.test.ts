@@ -106,4 +106,36 @@ describe('flight recorder', () => {
     await vi.advanceTimersByTimeAsync(100); expect(f.snapshots.at(-1)?.status).toBe('ready');
     await f.owner.dispose(); expect(f.snapshots.at(-1)?.status).toBe('idle');
   });
+
+  it('falls back to the next format when an encoder rejects the first format with zero bytes', async () => {
+    const f = fixture();
+    let attempt = 0;
+    const secondRecorder = new FakeRecorder();
+    vi.mocked(f.runtime.createRecorder).mockImplementation((_stream, options) => {
+      attempt++;
+      if (attempt === 1) {
+        const broken = new FakeRecorder();
+        broken.mimeType = options.mimeType!;
+        broken.start = vi.fn(() => {
+          broken.state = 'inactive';
+          queueMicrotask(() => {
+            broken.onerror?.();
+            broken.onstop?.();
+          });
+        });
+        broken.stop = vi.fn();
+        return broken as unknown as MediaRecorder;
+      }
+      secondRecorder.mimeType = options.mimeType!;
+      return secondRecorder as unknown as MediaRecorder;
+    });
+    await f.owner.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempt).toBe(2);
+    expect(secondRecorder.mimeType).toMatch(/^video\/webm/);
+    expect(f.snapshots.at(-1)?.status).toBe('recording');
+    await f.owner.stop();
+    expect(f.snapshots.at(-1)?.status).toBe('ready');
+    expect(f.snapshots.at(-1)?.filename).toMatch(/\.webm$/);
+  });
 });

@@ -19,21 +19,31 @@ interface Attribution {
   logos: HTMLImageElement[];
 }
 
-function readCredits(container: Element): { text: string; images: string[] } {
+interface CreditImage {
+  src: string;
+  alt: string;
+}
+
+function readCredits(container: Element): { text: string; images: CreditImage[] } {
   const text: string[] = [];
-  const images = new Set<string>();
+  const images = new Map<string, CreditImage>();
   function visit(node: Node): void {
     if (node instanceof Element) {
       // Links without a destination are credit-display controls, not provider credits.
       if (node.tagName === 'A' && !node.hasAttribute('href')) return;
       if (node.tagName === 'STYLE' || node.tagName === 'SCRIPT') return;
-      if (node instanceof HTMLImageElement) { if (node.src) images.add(node.src); return; }
+      if (node instanceof HTMLImageElement) {
+        if (node.src && !images.has(node.src)) {
+          images.set(node.src, { src: node.src, alt: (node.alt || node.title || '').trim() });
+        }
+        return;
+      }
     }
     if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) text.push(node.textContent.trim());
     for (const child of node.childNodes) visit(child);
   }
   visit(container);
-  return { text: text.join(' '), images: [...images] };
+  return { text: text.join(' '), images: [...images.values()] };
 }
 
 function loadLogo(url: string): Promise<HTMLImageElement> {
@@ -70,7 +80,7 @@ export async function createRecordingFrameSource(viewer: Viewer): Promise<Record
   const stagingContext = staging.getContext('2d', { alpha: false });
   if (!stagingContext) throw new Error('Video capture is unavailable in this browser.');
   const creditContainer = viewer.cesiumWidget.creditContainer;
-  const logoCache = new Map<string, Promise<HTMLImageElement>>();
+  const logoCache = new Map<string, Promise<HTMLImageElement | null>>();
   let attribution: Attribution = { text: '', logos: [] };
   let signature = '';
   let pending = false;
@@ -83,14 +93,26 @@ export async function createRecordingFrameSource(viewer: Viewer): Promise<Record
     const credits = readCredits(creditContainer);
     signature = creditContainer.innerHTML;
     if (!credits.text && credits.images.length === 0) throw new Error('Required map attribution is unavailable.');
-    attribution = {
-      text: credits.text,
-      logos: await Promise.all(credits.images.map(url => {
-        let load = logoCache.get(url);
-        if (!load) { load = loadLogo(url); logoCache.set(url, load); }
-        return load;
-      })),
-    };
+    const loaded = await Promise.all(credits.images.map(img => {
+      let load = logoCache.get(img.src);
+      if (!load) {
+        load = loadLogo(img.src).catch(() => null);
+        logoCache.set(img.src, load);
+      }
+      return load.then(el => ({ el, alt: img.alt }));
+    }));
+    const logos: HTMLImageElement[] = [];
+    const fallbackLabels: string[] = [];
+    for (const item of loaded) {
+      if (item.el) {
+        logos.push(item.el);
+      } else if (item.alt && !credits.text.includes(item.alt)) {
+        fallbackLabels.push(item.alt);
+      }
+    }
+    const text = [...fallbackLabels, credits.text].filter(Boolean).join(' · ');
+    if (!text && logos.length === 0) throw new Error('Required map attribution is unavailable.');
+    attribution = { text, logos };
   }
   await refreshCredits();
 
