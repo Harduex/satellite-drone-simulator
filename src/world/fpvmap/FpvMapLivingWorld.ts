@@ -31,6 +31,42 @@ interface ActiveActor {
   action?: THREE.AnimationAction;
 }
 
+const Z_UP_X_FORWARD_TO_THREE_QUAT = new THREE.Quaternion().setFromRotationMatrix(
+  new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(0, 0, 1), // local +X (front) -> Three +Z (front)
+    new THREE.Vector3(1, 0, 0), // local +Y (side)  -> Three +X (side)
+    new THREE.Vector3(0, 1, 0), // local +Z (up)    -> Three +Y (up)
+  ),
+);
+
+/**
+ * Normalizes a loaded traffic car GLB into a wrapper Group that is strictly:
+ * - Y-up, +Z-forward (matching actor.root.rotation.set(0, Math.PI - pose.heading, 0))
+ * - Scaled to targetLength along Z
+ * - Grounded with min.y === 0 (tires flush on road surface)
+ *
+ * Handles both Kenney (Y-up, +Z-forward) and custom Blender (Z-up, +X-forward) car GLBs.
+ */
+export function normalizeCarModel(scene: THREE.Object3D, targetLength: number): THREE.Group {
+  const wrapper = new THREE.Group();
+  scene.updateMatrixWorld(true);
+  const rawBox = new THREE.Box3().setFromObject(scene);
+  const rawSize = new THREE.Vector3();
+  rawBox.getSize(rawSize);
+
+  const isZUpXForward = rawSize.x > rawSize.z && rawSize.z < rawSize.y;
+  const nativeLen = Math.max(rawSize.x, rawSize.z, 0.1);
+  scene.scale.setScalar(targetLength / nativeLen);
+  if (isZUpXForward) {
+    scene.quaternion.copy(Z_UP_X_FORWARD_TO_THREE_QUAT);
+  }
+  scene.updateMatrixWorld(true);
+  const scaledBox = new THREE.Box3().setFromObject(scene);
+  scene.position.y -= scaledBox.min.y;
+  wrapper.add(scene);
+  return wrapper;
+}
+
 export function buildEnuRoadSegments(roads: readonly FpvMapRoadSegment[]): RoadSegment[] {
   const segments: RoadSegment[] = [];
   for (const r of roads) {
@@ -352,20 +388,7 @@ export class FpvMapLivingWorld {
       this.loadingPromises.add(key);
       void this.loader.loadAsync(`${base}models/traffic/${model.name}.glb`).then((gltf) => {
         if (this.disposed) { disposeGroup(gltf.scene); return; }
-        const wrapper = new THREE.Group();
-        const box = new THREE.Box3().setFromObject(gltf.scene);
-        const size = new THREE.Vector3();
-        box.getSize(size);
-        const nativeLen = Math.max(size.z, size.x, 0.1);
-        const scale = model.length / nativeLen;
-        gltf.scene.scale.setScalar(scale);
-        // Normalize X-forward custom car GLBs to +Z-forward so all 8 models align with Math.PI - pose.heading.
-        if (size.x > size.z) {
-          gltf.scene.rotation.y = -Math.PI / 2;
-        }
-        const scaledBox = new THREE.Box3().setFromObject(gltf.scene);
-        gltf.scene.position.y -= scaledBox.min.y;
-        wrapper.add(gltf.scene);
+        const wrapper = normalizeCarModel(gltf.scene, model.length);
         this.carTemplates.set(idx, { scene: wrapper, animations: gltf.animations });
       }).catch((err) => {
         console.warn(`[FpvMapLivingWorld] failed to load car model ${model.name}:`, err);

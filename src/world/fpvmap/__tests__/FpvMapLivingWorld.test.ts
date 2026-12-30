@@ -4,6 +4,7 @@ import {
   buildEnuRoadSegments,
   buildEnuWalkingGraph,
   createInstancedTreesGroup,
+  normalizeCarModel,
 } from '../FpvMapLivingWorld';
 
 describe('FpvMapLivingWorld helpers', () => {
@@ -38,5 +39,63 @@ describe('FpvMapLivingWorld helpers', () => {
     expect(meshes.length).toBe(2);
     expect(meshes[0]!.count).toBe(2);
     expect(meshes[1]!.count).toBe(2);
+  });
+
+  it('normalizes both Y-up/+Z-forward and Z-up/+X-forward car GLBs to upright +Z-forward grounded wrappers', () => {
+    // 1. Kenney style (sedan: width=1.5 X, height=1.45 Y, length=2.55 Z, +Z front, +Y up)
+    const kenney = new THREE.Group();
+    const kenneyBox = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.45, 2.55));
+    kenneyBox.position.set(0, 0.725, 0);
+    kenney.add(kenneyBox);
+    const kenneyFront = new THREE.Vector3(0, 0.5, 1.275);
+    const kenneyUp = new THREE.Vector3(0, 1.45, 0);
+    const kw = normalizeCarModel(kenney, 4.3);
+    kw.updateMatrixWorld(true);
+    const kb = new THREE.Box3().setFromObject(kw);
+    const ks = new THREE.Vector3();
+    kb.getSize(ks);
+    expect(ks.z).toBeCloseTo(4.3, 2);
+    expect(ks.x).toBeLessThan(ks.z);
+    expect(ks.y).toBeLessThan(ks.z);
+    expect(kb.min.y).toBeCloseTo(0, 3);
+    const kfWorld = kenneyFront.clone().applyMatrix4(kenney.matrixWorld).normalize();
+    const kuWorld = kenneyUp.clone().applyMatrix4(kenney.matrixWorld).normalize();
+    expect(kfWorld.z).toBeGreaterThan(0.8);
+    expect(kuWorld.y).toBeGreaterThan(0.99);
+
+    // 2. Custom Blender style (audi-a3: length=4.34 X, width=1.82 Y, height=1.46 Z, +X front, +Z up)
+    const custom = new THREE.Group();
+    const customBox = new THREE.Mesh(new THREE.BoxGeometry(4.34, 1.82, 1.46));
+    customBox.position.set(0, 0, 0.73);
+    custom.add(customBox);
+    const customFront = new THREE.Vector3(2.17, 0, 0);
+    const customUp = new THREE.Vector3(0, 0, 1.46);
+    const cw = normalizeCarModel(custom, 4.34);
+    cw.updateMatrixWorld(true);
+    const cb = new THREE.Box3().setFromObject(cw);
+    const cs = new THREE.Vector3();
+    cb.getSize(cs);
+    expect(cs.z).toBeCloseTo(4.34, 2);
+    expect(cs.x).toBeCloseTo(1.82, 2);
+    expect(cs.y).toBeCloseTo(1.46, 2);
+    expect(cb.min.y).toBeCloseTo(0, 3);
+    const cfWorld = customFront.clone().applyMatrix4(custom.matrixWorld);
+    const cuWorld = customUp.clone().applyMatrix4(custom.matrixWorld);
+    expect(cfWorld.z).toBeCloseTo(2.17, 2);
+    expect(cuWorld.y).toBeCloseTo(1.46, 2);
+
+    // 3. Verify heading rotation maps +Z nose to North (-Z) at heading=0 and East (+X) at heading=pi/2
+    const forward = new THREE.Vector3(0, 0, 1);
+    cw.rotation.set(0, Math.PI - 0, 0);
+    cw.updateMatrixWorld(true);
+    const north = forward.clone().applyQuaternion(cw.quaternion);
+    expect(north.x).toBeCloseTo(0, 3);
+    expect(north.z).toBeCloseTo(-1, 3);
+
+    cw.rotation.set(0, Math.PI - Math.PI / 2, 0);
+    cw.updateMatrixWorld(true);
+    const east = forward.clone().applyQuaternion(cw.quaternion);
+    expect(east.x).toBeCloseTo(1, 3);
+    expect(east.z).toBeCloseTo(0, 3);
   });
 });
