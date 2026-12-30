@@ -11,6 +11,7 @@ import { dronePoseToThreeCamera, headingDegToEnuYawRad, threeToEnuVec3 } from '.
 import { MeshCollider } from './MeshCollider';
 import { createFpvMapRecordingFrameSource } from './FpvMapRecordingSource';
 import { FpvMapLivingWorld } from './FpvMapLivingWorld';
+import { optimizeStaticChunk, SharedMaterialCache } from './chunkOptimizer';
 
 interface LoadedChunk {
   group: THREE.Group;
@@ -261,17 +262,28 @@ export class FpvMapWorldBackend implements IWorldBackend {
       scene.add(worldRoot);
       freezeStaticSubtree(worldRoot);
 
+      const sharedCache = new SharedMaterialCache();
       const loadedChunks: LoadedChunk[] = [];
       for (const ch of parsed.chunks) {
         const chunkRoot = await loadGlb(ch.glb);
-        scene.add(chunkRoot);
-        freezeStaticSubtree(chunkRoot);
+        const optimized = optimizeStaticChunk(chunkRoot, sharedCache, {
+          disableEnvMapForMatte: parsed.chunks.length >= 8,
+        });
+        const displayGroup = optimized.afterMeshes > 0 ? optimized.group : chunkRoot;
+        scene.add(displayGroup);
+        freezeStaticSubtree(displayGroup);
+        if (optimized.afterMeshes > 0) {
+          chunkRoot.traverse((obj) => {
+            const mesh = obj as THREE.Mesh;
+            if (mesh.isMesh && mesh.geometry) mesh.geometry.dispose();
+          });
+        }
         const minV = new THREE.Vector3(...ch.meta.min);
         const maxV = new THREE.Vector3(...ch.meta.max);
         const center = minV.clone().add(maxV).multiplyScalar(0.5);
         const radius = minV.distanceTo(maxV) * 0.5;
         loadedChunks.push({
-          group: chunkRoot,
+          group: displayGroup,
           sphere: new THREE.Sphere(center, radius),
           maxDistance: ch.meta.maxDistance ?? Infinity,
         });
