@@ -111,9 +111,13 @@ export function buildEnuWalkingGraph(paths: readonly FpvMapPathSegment[]): Walki
     list.push(e);
   }
   for (const e of edges.values()) {
-    e.outgoing = (starts.get(e.end) ?? [])
+    const outgoing = (starts.get(e.end) ?? [])
       .filter((next) => next.end !== e.start)
       .map((next) => next.id);
+    // Allow pedestrians to turn around on isolated/dead-end walkway segments instead of despawning.
+    e.outgoing = outgoing.length > 0
+      ? outgoing
+      : (starts.get(e.end) ?? []).map((next) => next.id);
   }
   return { edges };
 }
@@ -237,6 +241,7 @@ export class FpvMapLivingWorld {
 
   private readonly roadSegments: RoadSegment[] = [];
   private lastRoadGraphCenter: Point3 = { x: Infinity, y: Infinity, z: 0 };
+  private lastLifeCenter: Point3 = { x: Infinity, y: Infinity, z: 0 };
   private trafficAcc = 0;
   private pedAcc = 0;
   private birdAcc = 0;
@@ -294,6 +299,16 @@ export class FpvMapLivingWorld {
       this.preloadBirdTemplates();
     }
 
+    this.lastLifeCenter = { ...initialCenterEnu };
+    console.info('[FpvMapLivingWorld] initialized', {
+      roads: parsed.roads.length,
+      paths: parsed.paths.length,
+      birds: parsed.manifest.life.birds,
+      roadTrafficEnabled: this.roadTrafficEnabled,
+      pedestriansEnabled: this.pedestriansEnabled,
+      birdsEnabled: this.birdsEnabled,
+    });
+
     this.unsubscribeStore = useStore.subscribe((next, prev) => {
       if (next.roadTrafficEnabled !== prev.roadTrafficEnabled) {
         this.roadTrafficEnabled = next.roadTrafficEnabled;
@@ -313,6 +328,18 @@ export class FpvMapLivingWorld {
   private rebuildRoadGraph(center: Point3): void {
     if (!this.trafficSim || this.roadSegments.length === 0) return;
     const graph = buildRoadGraph(this.roadSegments, center);
+    // Connect isolated/dead-end road segments back to their reverse lane so cars do not despawn.
+    const starts = new Map<string, string[]>();
+    for (const edge of graph.edges.values()) {
+      let list = starts.get(edge.start);
+      if (!list) { list = []; starts.set(edge.start, list); }
+      list.push(edge.id);
+    }
+    for (const edge of graph.edges.values()) {
+      if (edge.outgoing.length === 0) {
+        edge.outgoing = starts.get(edge.end) ?? [];
+      }
+    }
     this.trafficSim.setGraph(graph);
     this.lastRoadGraphCenter = { ...center };
   }
@@ -336,7 +363,9 @@ export class FpvMapLivingWorld {
         gltf.scene.position.y -= scaledBox.min.y;
         wrapper.add(gltf.scene);
         this.carTemplates.set(idx, { scene: wrapper, animations: gltf.animations });
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn(`[FpvMapLivingWorld] failed to load car model ${model.name}:`, err);
+      });
     });
   }
 
@@ -351,7 +380,9 @@ export class FpvMapLivingWorld {
         const scale = asset.height / asset.nativeHeight;
         gltf.scene.scale.setScalar(scale);
         this.pedTemplates.set(idx, { scene: gltf.scene, animations: gltf.animations });
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn(`[FpvMapLivingWorld] failed to load pedestrian model ${asset.name}:`, err);
+      });
     });
   }
 
@@ -366,7 +397,9 @@ export class FpvMapLivingWorld {
         if (this.disposed) { disposeGroup(gltf.scene); return; }
         gltf.scene.scale.setScalar(cfg.scale);
         this.birdTemplates.set(species, { scene: gltf.scene, animations: gltf.animations });
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn(`[FpvMapLivingWorld] failed to load bird model ${cfg.modelName}:`, err);
+      });
     });
   }
 
@@ -382,6 +415,7 @@ export class FpvMapLivingWorld {
     this.clearActors(this.carActors);
     this.clearActors(this.pedActors);
     this.clearActors(this.birdActors);
+    this.lastLifeCenter = { ...centerEnu };
     if (this.trafficSim) {
       this.rebuildRoadGraph(centerEnu);
       this.trafficSim.reset(centerEnu);
@@ -398,6 +432,17 @@ export class FpvMapLivingWorld {
     if (this.disposed) return;
     const dt = Math.min(0.1, Math.max(0, wallDt));
     if (dt <= 0) return;
+
+    // Re-center all living-world simulations if the drone spawned or jumped far from initialCenter.
+    if (Math.hypot(dronePosEnu.x - this.lastLifeCenter.x, dronePosEnu.y - this.lastLifeCenter.y) > 250) {
+      this.lastLifeCenter = { ...dronePosEnu };
+      if (this.pedSim) this.pedSim.setCenter(dronePosEnu);
+      if (this.birdSim) this.birdSim.spawnFlocks(dronePosEnu);
+      if (this.trafficSim && this.roadTrafficEnabled) {
+        this.rebuildRoadGraph(dronePosEnu);
+        this.trafficSim.reset(dronePosEnu);
+      }
+    }
 
     // 1. Traffic
     if (this.trafficSim && this.roadTrafficEnabled) {
